@@ -16,7 +16,7 @@ permissions:
 
 jobs:
   build-and-upload:
-    name: Build & Attach APKs
+    name: Build, Sign & Attach APKs
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -52,15 +52,66 @@ jobs:
           CMAKE_BUILD_PARALLEL_LEVEL: '2'
         run: ./gradlew assembleRelease --no-daemon
 
-      - name: Package APKs and SHA256 checksums
+      - name: Align, Sign & Verify Release APK
         id: pkg
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
           TAG="${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}"
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
-          mkdir -p dist
+
+          BT="$ANDROID_HOME/build-tools/35.0.0"
+          mkdir -p dist "$RUNNER_TEMP/signing"
+
           cp app/build/outputs/apk/debug/app-debug.apk "dist/VibraScope-${TAG}-debug.apk"
-          cp app/build/outputs/apk/release/app-release-unsigned.apk "dist/VibraScope-${TAG}-release-unsigned.apk"
-          (cd dist && sha256sum "VibraScope-${TAG}-debug.apk" "VibraScope-${TAG}-release-unsigned.apk" > SHA256SUMS.txt)
+
+          ALIGNED="$RUNNER_TEMP/signing/release-aligned.apk"
+          "$BT/zipalign" -f -P 16 4 app/build/outputs/apk/release/app-release-unsigned.apk "$ALIGNED"
+
+          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$KEYSTORE_PASSWORD" ] && [ -n "$KEY_ALIAS" ]; then
+            echo "Using repository signing keystore secret."
+            KS="$RUNNER_TEMP/signing/release.jks"
+            printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$KS"
+            KS_PASS="$KEYSTORE_PASSWORD"
+            ALIAS="$KEY_ALIAS"
+            K_PASS="${KEY_PASSWORD:-$KEYSTORE_PASSWORD}"
+          else
+            echo "No signing secret configured; generating ephemeral self-signed keystore for installable sideload APK."
+            KS="$RUNNER_TEMP/signing/ephemeral-release.jks"
+            KS_PASS="vibrascope-ephemeral"
+            ALIAS="vibrascope"
+            K_PASS="$KS_PASS"
+            keytool -genkeypair -v \
+              -keystore "$KS" \
+              -storepass "$KS_PASS" \
+              -alias "$ALIAS" \
+              -keypass "$K_PASS" \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 3650 \
+              -dname "CN=VibraScope, O=Dadireddy Gnaneshwar Reddy (GD), C=IN"
+          fi
+
+          SIGNED="dist/VibraScope-${TAG}-release.apk"
+          "$BT/apksigner" sign \
+            --ks "$KS" \
+            --ks-pass "pass:$KS_PASS" \
+            --ks-key-alias "$ALIAS" \
+            --key-pass "pass:$K_PASS" \
+            --v1-signing-enabled true \
+            --v2-signing-enabled true \
+            --v3-signing-enabled true \
+            --out "$SIGNED" \
+            "$ALIGNED"
+
+          "$BT/apksigner" verify --verbose "$SIGNED"
+          "$BT/zipalign" -c -P 16 4 "$SIGNED"
+
+          (cd dist && sha256sum "VibraScope-${TAG}-release.apk" "VibraScope-${TAG}-debug.apk" > SHA256SUMS.txt)
+          cat dist/SHA256SUMS.txt
           ls -lh dist/
 
       - name: Upload assets to GitHub Release
@@ -68,6 +119,6 @@ jobs:
         with:
           tag_name: ${{ steps.pkg.outputs.tag }}
           files: |
+            dist/VibraScope-${{ steps.pkg.outputs.tag }}-release.apk
             dist/VibraScope-${{ steps.pkg.outputs.tag }}-debug.apk
-            dist/VibraScope-${{ steps.pkg.outputs.tag }}-release-unsigned.apk
             dist/SHA256SUMS.txt
