@@ -1,0 +1,73 @@
+name: Release APKs
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing release tag to build & attach APKs to (e.g. v1.0.0)'
+        required: true
+        default: 'v1.0.0'
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-upload:
+    name: Build & Attach APKs
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Install Android SDK, NDK 27.2, and CMake 3.22.1
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
+            "platforms;android-35" \
+            "build-tools;35.0.0" \
+            "ndk;27.2.12479018" \
+            "cmake;3.22.1"
+
+      - name: Build Debug APK (arm64-v8a)
+        env:
+          CMAKE_BUILD_PARALLEL_LEVEL: '2'
+        run: ./gradlew assembleDebug --no-daemon
+
+      - name: Build Release APK (R8 full mode, arm64-v8a + armeabi-v7a)
+        env:
+          CMAKE_BUILD_PARALLEL_LEVEL: '2'
+        run: ./gradlew assembleRelease --no-daemon
+
+      - name: Package APKs and SHA256 checksums
+        id: pkg
+        run: |
+          TAG="${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          mkdir -p dist
+          cp app/build/outputs/apk/debug/app-debug.apk "dist/VibraScope-${TAG}-debug.apk"
+          cp app/build/outputs/apk/release/app-release-unsigned.apk "dist/VibraScope-${TAG}-release-unsigned.apk"
+          (cd dist && sha256sum "VibraScope-${TAG}-debug.apk" "VibraScope-${TAG}-release-unsigned.apk" > SHA256SUMS.txt)
+          ls -lh dist/
+
+      - name: Upload assets to GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.pkg.outputs.tag }}
+          files: |
+            dist/VibraScope-${{ steps.pkg.outputs.tag }}-debug.apk
+            dist/VibraScope-${{ steps.pkg.outputs.tag }}-release-unsigned.apk
+            dist/SHA256SUMS.txt
