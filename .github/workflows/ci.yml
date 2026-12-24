@@ -1,0 +1,61 @@
+name: CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  native-dsp-tests:
+    name: Native C++20 DSP Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Compile and run standalone DSP unit tests
+        run: |
+          g++ -std=c++20 -O3 -Wall -Wextra -Werror \
+            -Iapp/src/main/cpp \
+            tests/native/test_dsp.cpp \
+            app/src/main/cpp/fft_engine.cpp \
+            app/src/main/cpp/sensor_dsp.cpp \
+            -o tests/native/test_dsp -lm
+          ./tests/native/test_dsp
+
+  android-unit-tests:
+    name: Android JVM Unit Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Ensure Android SDK 35 components
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0"
+
+      - name: Verify no INTERNET permission declared in manifest
+        run: |
+          if grep -q 'android.permission.INTERNET' app/src/main/AndroidManifest.xml && grep -v '<!--' app/src/main/AndroidManifest.xml | grep -q 'android.permission.INTERNET'; then
+            echo "ERROR: INTERNET permission must not be declared!"
+            exit 1
+          fi
+          echo "Verified: no INTERNET permission."
+
+      - name: Run JVM unit tests
+        run: ./gradlew testDebugUnitTest --no-daemon
