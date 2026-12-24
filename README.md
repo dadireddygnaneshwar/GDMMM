@@ -1,8 +1,18 @@
 # VibraScope
 
+[![CI](https://github.com/dadireddygnaneshwar/GDMMM/actions/workflows/ci.yml/badge.svg)](https://github.com/dadireddygnaneshwar/GDMMM/actions/workflows/ci.yml)
+![Platform](https://img.shields.io/badge/Android-10%2B%20(API%2029%E2%80%9335)-00E5FF?style=flat-square&labelColor=11161D)
+![Release APK](https://img.shields.io/badge/Release%20APK-1.81%20MiB-00E676?style=flat-square&labelColor=11161D)
+![Offline](https://img.shields.io/badge/Network-100%25%20Offline-FFB300?style=flat-square&labelColor=11161D)
+![License](https://img.shields.io/badge/License-BSD%203--Clause-8C99AA?style=flat-square&labelColor=11161D)
+
 **Pocket Acoustic & Vibration Diagnostics Lab** — a 100% offline Android engineering instrument built with **Kotlin**, **Jetpack Compose (Material 3)**, and a self-contained **C++20 NDK DSP core** (`AAudio` + in-place Radix-2 Cooley-Tukey FFT).
 
+Created by **Dadireddy Gnaneshwar Reddy (GD)** ([@dadireddygnaneshwar](https://github.com/dadireddygnaneshwar)).
+
 Turns an Android device's accelerometer, gyroscope, magnetometer, and microphone into a real-time mechanical and acoustic diagnostics lab with **zero network permissions**, **zero third-party charting/DSP bloat**, and **zero heap allocations inside real-time audio, sensor, and Canvas draw loops**.
+
+> **Downloads:** Prebuilt APKs (`v1.0.0`) and `SHA256SUMS.txt` are available on the [Releases page](https://github.com/dadireddygnaneshwar/GDMMM/releases/tag/v1.0.0).
 
 ---
 
@@ -124,6 +134,14 @@ $ANDROID_HOME/build-tools/35.0.0/aapt2 dump permissions \
 
 ---
 
-## License
+## Documentation
 
-Licensed under the [BSD 3-Clause License](LICENSE). Copyright (c) 2026, dadireddygnaneshwar.
+- [Changelog](CHANGELOG.md)
+- [Contributing Guide](CONTRIBUTING.md)
+- [Security & Privacy Policy](SECURITY.md)
+
+## Creator & License
+
+Created by **Dadireddy Gnaneshwar Reddy (GD)** ([@dadireddygnaneshwar](https://github.com/dadireddygnaneshwar)).
+
+Licensed under the [BSD 3-Clause License](LICENSE). Copyright (c) 2026, Dadireddy Gnaneshwar Reddy (GD).
