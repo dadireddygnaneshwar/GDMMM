@@ -4,6 +4,28 @@ All notable changes to **VibraScope** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.0] - 2026-12-24
+
+Real-world metrology & diagnostic accuracy upgrade across every module by **Dadireddy Gnaneshwar Reddy (GD)**.
+
+### Added & Fixed
+- **FFT & Acoustic Metrology (`fft_engine`, `audio_engine`):**
+  - Exact **Equivalent Noise Bandwidth (`ENBW`)** computation and Parseval correction for 1/3-octave broadband energy summation across Hann (`1.501`), Blackman-Harris (`2.006`), and Flat-Top (`3.774`) windows.
+  - Continuous-stream **DC-blocking + IEC 61672 A-weighting & C-weighting** filters (eliminates per-frame filter reset ring-down at low frequencies).
+  - Parallel **`dBA` / `dBC` / `dBZ`** Fast (`125 ms`), Slow (`1000 ms`), and continuous energy-averaged **`Leq`** SPL readouts with reset.
+  - **THD (%)**, **Noise Floor**, **Peak SNR (dB)**, **Crest Factor (dB)**, **Musical Note + cents** readout (`MusicalNoteHelper`), and spectral smoothing (`RAW`/`MED`/`SLOW`).
+  - Selectable RTA FFT size (`1024`–`8192`), window, **Time-Domain Waveform Scope** toggle, tone presets (`100`, `440`, `1k`, `10k`), and log sweep range/duration controls.
+- **Vibration Diagnostics (`sensor_dsp`, `VibroRpmScreen`):**
+  - **Outlier-resistant trimmed-mean `RateEstimator`** (16-sample ring dropping min/max outliers) so scheduler hiccups never warp FFT bins.
+  - Real per-device **3D Magnitude gravity removal** (`grav_mag_` low-pass estimator instead of subtracting hardcoded `9.80665`).
+  - **ISO 20816-3 RMS Vibration Velocity (`mm/s`)** via Parseval frequency-domain integration (`V(f) = A(f)/(2πf)`) with Zone A/B/C/D severity badge.
+  - Time-domain **Crest Factor**, **Excess Kurtosis** (bearing impulse indicator), **Peak-to-Peak (`g`)**, **SNR guard** (10 dB minimum before fault flags), and **50/60 Hz mains-hum badge**.
+- **Magnetometer / Flux Scanner (`sensor_dsp`, `FluxScannerScreen`):**
+  - Real **256-pt magnetic FFT** view (`TRACE`/`FFT` toggle), dominant AC frequency readout, **Peak Delta `µT` Hold** + reset, magnetic **Inclination (°)**, and **50/60 Hz Nyquist aliasing status**.
+- **Impact Trigger Scope (`sensor_dsp`, `ImpactTriggerScreen`):**
+  - Exact dynamic **`triggerMarkerNormX`** from the real trigger timestamp (fixes hardcoded `0.25f`).
+  - Trapezoidal **Impulse (`G·ms`)**, **Delta-V (`m/s`)**, effective **Capture Rate (`Hz`)**, and **Sensor Saturation (`CLIPPED!`)** detection against real `Sensor.maximumRange`.
+
 ## [1.0.0] - 2026-12-24
 
 Initial public release of **VibraScope** by **Dadireddy Gnaneshwar Reddy (GD)**.

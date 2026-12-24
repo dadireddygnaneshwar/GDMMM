@@ -59,6 +59,11 @@ fun ImpactTriggerScreen(
     val durationMs = telemetry[5]
     val peakJerk = telemetry[6]
     val windowMs = telemetry[7].coerceAtLeast(100f)
+    val trigNormX = telemetry[11].coerceIn(0.01f, 0.99f)
+    val impulseGms = telemetry[12]
+    val deltaVMps = telemetry[13]
+    val captureHz = telemetry[14]
+    val saturated = telemetry[15] > 0.5f
 
     val statusColor = when (status) {
         TriggerStatus.ARMED -> VsColors.Green
@@ -68,7 +73,7 @@ fun ImpactTriggerScreen(
     }
 
     val plotMaxG = maxOf(thresholdG * 1.4f, peakG * 1.15f, 4f).coerceAtMost(24f)
-    val preMs = windowMs * 0.25f
+    val preMs = windowMs * trigNormX
 
     val crosshairLabel = crosshairX?.let { norm ->
         val idx = (norm * (waveG.size - 1)).toInt().coerceIn(0, waveG.size - 1)
@@ -87,22 +92,33 @@ fun ImpactTriggerScreen(
                 .fillMaxWidth()
                 .background(VsColors.PanelSlate, RoundedCornerShape(8.dp))
                 .border(1.dp, statusColor.copy(alpha = 0.6f), RoundedCornerShape(8.dp))
-                .padding(horizontal = 12.dp, vertical = 8.dp),
+                .padding(horizontal = 12.dp, vertical = 7.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Column {
-                Text("PRE/POST TRIGGER (-500 / +1500 ms)", style = VsText.Label)
+                Text(String.format(Locale.US, "PRE/POST TRIGGER (CAP %.0f Hz)", captureHz), style = VsText.Label)
                 Row(verticalAlignment = Alignment.Bottom) {
                     Text(
                         text = if (peakG > 0f) String.format(Locale.US, "%.2f", peakG) else "--.--",
                         style = VsText.ReadoutLarge.copy(color = if (peakG >= thresholdG) VsColors.Red else VsColors.Cyan, fontSize = 30.sp)
                     )
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("PEAK G", style = VsText.Chip.copy(color = VsColors.TextSecondary), modifier = Modifier.padding(bottom = 4.dp))
+                    Text("PEAK G", style = VsText.Chip.copy(color = VsColors.TextSecondary), modifier = Modifier.padding(bottom = 3.dp))
+                    if (saturated) {
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "CLIPPED!",
+                            style = VsText.Chip.copy(color = VsColors.Red, fontSize = 9.sp, fontWeight = FontWeight.Bold),
+                            modifier = Modifier
+                                .padding(bottom = 4.dp)
+                                .background(VsColors.RedDim, RoundedCornerShape(3.dp))
+                                .padding(horizontal = 4.dp, vertical = 1.dp)
+                        )
+                    }
                 }
             }
-            Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(5.dp)) {
+            Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(
                     text = status.label,
                     style = VsText.Chip.copy(color = statusColor, fontWeight = FontWeight.Bold),
@@ -131,43 +147,48 @@ fun ImpactTriggerScreen(
             }
         }
 
-        Spacer(modifier = Modifier.height(6.dp))
+        Spacer(modifier = Modifier.height(5.dp))
 
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            MetricCell("DURATION", String.format(Locale.US, "%.1f", durationMs), "ms", VsColors.Amber, Modifier.weight(1f))
-            MetricCell("PEAK JERK", String.format(Locale.US, "%.0f", peakJerk), "G/s", VsColors.Red, Modifier.weight(1f))
-            MetricCell("LIVE", String.format(Locale.US, "%.2f", liveG), "G", VsColors.Green, Modifier.weight(0.85f))
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+            MetricCell("DUR", String.format(Locale.US, "%.1f", durationMs), "ms", VsColors.Amber, Modifier.weight(0.95f))
+            MetricCell("JERK", String.format(Locale.US, "%.0f", peakJerk), "G/s", VsColors.Red, Modifier.weight(1.0f))
+            MetricCell("IMP", String.format(Locale.US, "%.0f", impulseGms), "G·ms", VsColors.Cyan, Modifier.weight(1.0f))
+            MetricCell("ΔV", String.format(Locale.US, "%.2f", deltaVMps), "m/s", VsColors.Green, Modifier.weight(0.9f))
         }
 
-        Spacer(modifier = Modifier.height(6.dp))
+        Spacer(modifier = Modifier.height(5.dp))
 
-        // Threshold slider
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(VsColors.PanelSlate, RoundedCornerShape(6.dp))
                 .border(1.dp, VsColors.BorderHairline, RoundedCornerShape(6.dp))
-                .padding(horizontal = 10.dp, vertical = 4.dp),
+                .padding(horizontal = 10.dp, vertical = 3.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
                 text = String.format(Locale.US, "TRIG %.1fG", config.impactThresholdG),
                 style = VsText.Chip.copy(color = VsColors.Red, fontWeight = FontWeight.Bold),
-                modifier = Modifier.width(74.dp)
+                modifier = Modifier.width(72.dp)
             )
             Slider(
                 value = config.impactThresholdG,
                 valueRange = 1.5f..16f,
                 onValueChange = onSetThresholdG,
                 colors = SliderDefaults.colors(thumbColor = VsColors.Red, activeTrackColor = VsColors.Red),
-                modifier = Modifier.weight(1f).height(28.dp)
+                modifier = Modifier.weight(1f).height(26.dp)
+            )
+            Text(
+                text = String.format(Locale.US, "%.2fG", liveG),
+                style = VsText.Chip.copy(color = VsColors.Green, fontSize = 10.sp),
+                modifier = Modifier.padding(start = 6.dp)
             )
         }
 
-        Spacer(modifier = Modifier.height(6.dp))
+        Spacer(modifier = Modifier.height(5.dp))
 
         Text(
-            text = crosshairLabel ?: String.format(Locale.US, "SHOCK CURVE (-%.0f to +%.0f ms)  ·  Drag for (t, G)", preMs, windowMs - preMs),
+            text = crosshairLabel ?: String.format(Locale.US, "SHOCK CURVE (-%.0f to +%.0f ms) · Drag for (t, G)", preMs, windowMs - preMs),
             style = VsText.Chip.copy(color = if (crosshairLabel != null) VsColors.Amber else VsColors.TextMuted, fontSize = 10.sp)
         )
         Spacer(modifier = Modifier.height(3.dp))
@@ -180,7 +201,7 @@ fun ImpactTriggerScreen(
             traceColor = VsColors.Cyan,
             frameTick = frameTick,
             thresholdValue = thresholdG,
-            triggerMarkerNormX = 0.25f,
+            triggerMarkerNormX = trigNormX,
             baselineValue = 1.0f,
             crosshairNormX = crosshairX,
             onCrosshairChange = { crosshairX = it },
@@ -189,9 +210,8 @@ fun ImpactTriggerScreen(
                 .weight(1.25f)
         )
 
-        Spacer(modifier = Modifier.height(6.dp))
+        Spacer(modifier = Modifier.height(5.dp))
 
-        // Rolling last-10 captures history
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -202,7 +222,7 @@ fun ImpactTriggerScreen(
                 CompactChip("CLR LOG", false, VsColors.TextSecondary, onClick = onClearHistory)
             }
         }
-        Spacer(modifier = Modifier.height(4.dp))
+        Spacer(modifier = Modifier.height(3.dp))
 
         LazyColumn(
             modifier = Modifier
@@ -230,10 +250,11 @@ fun ImpactTriggerScreen(
                             .padding(horizontal = 8.dp, vertical = 4.dp),
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Text("#${rec.index}", style = VsText.Chip.copy(color = VsColors.TextMuted))
-                        Text(String.format(Locale.US, "%.2f G", rec.peakG), style = VsText.Chip.copy(color = VsColors.Red, fontWeight = FontWeight.Bold))
-                        Text(String.format(Locale.US, "%.1f ms", rec.durationMs), style = VsText.Chip.copy(color = VsColors.Amber))
-                        Text(String.format(Locale.US, "%.0f G/s", rec.peakJerkGPerSec), style = VsText.Chip.copy(color = VsColors.Cyan))
+                        Text(if (rec.saturated) "#${rec.index}!" else "#${rec.index}", style = VsText.Chip.copy(color = if (rec.saturated) VsColors.Red else VsColors.TextMuted))
+                        Text(String.format(Locale.US, "%.2fG", rec.peakG), style = VsText.Chip.copy(color = VsColors.Red, fontWeight = FontWeight.Bold))
+                        Text(String.format(Locale.US, "%.1fms", rec.durationMs), style = VsText.Chip.copy(color = VsColors.Amber))
+                        Text(String.format(Locale.US, "%.2fm/s", rec.deltaVMps), style = VsText.Chip.copy(color = VsColors.Green))
+                        Text(String.format(Locale.US, "%.0fG/s", rec.peakJerkGPerSec), style = VsText.Chip.copy(color = VsColors.Cyan))
                     }
                 }
             }

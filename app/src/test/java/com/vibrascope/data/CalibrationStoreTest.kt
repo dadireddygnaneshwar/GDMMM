@@ -10,18 +10,21 @@ class CalibrationStoreTest {
     private class InMemoryStorage : KeyValueStorage {
         private val floats = mutableMapOf<String, Float>()
         private val bools = mutableMapOf<String, Boolean>()
+        private val ints = mutableMapOf<String, Int>()
 
         override fun getFloat(key: String, defaultValue: Float): Float = floats[key] ?: defaultValue
         override fun putFloat(key: String, value: Float) { floats[key] = value }
         override fun getBoolean(key: String, defaultValue: Boolean): Boolean = bools[key] ?: defaultValue
         override fun putBoolean(key: String, value: Boolean) { bools[key] = value }
+        override fun getInt(key: String, defaultValue: Int): Int = ints[key] ?: defaultValue
+        override fun putInt(key: String, value: Int) { ints[key] = value }
     }
 
     @Test
     fun defaultsAndClampingWorkAsExpected() {
         val store = CalibrationStore(InMemoryStorage())
         assertEquals(94.0f, store.splOffsetDb, 0.001f)
-        assertTrue(store.aWeightingEnabled)
+        assertEquals(WeightingMode.A, store.weightingMode)
         assertTrue(store.gravityRemovalEnabled)
         assertEquals(3.0f, store.impactThresholdG, 0.001f)
 
@@ -35,8 +38,10 @@ class CalibrationStoreTest {
         store.impactThresholdG = 0.5f
         assertEquals(1.5f, store.impactThresholdG, 0.001f)
 
-        store.aWeightingEnabled = false
-        assertFalse(store.aWeightingEnabled)
+        store.weightingMode = WeightingMode.C
+        assertEquals(WeightingMode.C, store.weightingMode)
+        store.weightingMode = WeightingMode.Z
+        assertEquals(WeightingMode.Z, store.weightingMode)
         store.gravityRemovalEnabled = false
         assertFalse(store.gravityRemovalEnabled)
     }
@@ -44,8 +49,8 @@ class CalibrationStoreTest {
     @Test
     fun impactHistoryTrackerDeduplicatesAndCapsAtMax() {
         val tracker = ImpactHistoryTracker(maxItems = 10)
-        assertTrue(tracker.recordIfNew(1, 100L, 4.0f, 15f, 800f, 3f, 2000f))
-        assertFalse(tracker.recordIfNew(1, 105L, 4.0f, 15f, 800f, 3f, 2000f))
+        assertTrue(tracker.recordIfNew(1, 100L, 4.0f, 15f, 800f, 3f, 2000f, 52.0f, 0.51f, false))
+        assertFalse(tracker.recordIfNew(1, 105L, 4.0f, 15f, 800f, 3f, 2000f, 52.0f, 0.51f, false))
 
         for (seq in 2..14) {
             assertTrue(tracker.recordIfNew(seq, seq * 100L, 3f + seq * 0.5f, 20f, 1000f, 3f, 2000f))
@@ -57,5 +62,13 @@ class CalibrationStoreTest {
 
         tracker.clear()
         assertTrue(tracker.snapshot().isEmpty())
+    }
+
+    @Test
+    fun musicalNoteHelperConvertsReferencePitchesAccurately() {
+        assertEquals("A4 +0c", MusicalNoteHelper.formatPitch(440.0f))
+        assertEquals("C4 +0c", MusicalNoteHelper.formatPitch(261.6256f))
+        assertEquals("A3 +0c", MusicalNoteHelper.formatPitch(220.0f))
+        assertEquals("---", MusicalNoteHelper.formatPitch(5.0f))
     }
 }

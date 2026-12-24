@@ -1,5 +1,9 @@
 package com.vibrascope.data
 
+import java.util.Locale
+import kotlin.math.ln
+import kotlin.math.roundToInt
+
 enum class InstrumentTab(val shortLabel: String, val title: String) {
     VIBRO("VIBRO", "Vibro & RPM Lab"),
     ACOUSTIC("RTA", "Acoustic RTA & Sweep"),
@@ -18,6 +22,22 @@ enum class WindowKind(val nativeId: Int, val label: String) {
     HANN(0, "Hann"),
     BLACKMAN_HARRIS(1, "Blackman-H"),
     FLAT_TOP(2, "Flat-Top")
+}
+
+enum class WeightingMode(val nativeId: Int, val label: String, val unit: String) {
+    A(1, "A-WT", "dBA"),
+    C(2, "C-WT", "dBC"),
+    Z(0, "Z-WT", "dBZ");
+
+    companion object {
+        fun fromNative(id: Int): WeightingMode = entries.firstOrNull { it.nativeId == id } ?: A
+    }
+}
+
+enum class SmoothingMode(val nativeId: Int, val label: String) {
+    OFF(0, "RAW"),
+    MED(1, "MED"),
+    SLOW(2, "SLOW")
 }
 
 enum class PeakHoldMode(val nativeId: Int, val label: String) {
@@ -67,7 +87,10 @@ data class ImpactRecord(
     val durationMs: Float,
     val peakJerkGPerSec: Float,
     val thresholdG: Float,
-    val windowMs: Float
+    val windowMs: Float,
+    val impulseGms: Float = 0f,
+    val deltaVMps: Float = 0f,
+    val saturated: Boolean = false
 )
 
 /**
@@ -85,7 +108,10 @@ class ImpactHistoryTracker(private val maxItems: Int = 10) {
         durationMs: Float,
         peakJerkGPerSec: Float,
         thresholdG: Float,
-        windowMs: Float
+        windowMs: Float,
+        impulseGms: Float = 0f,
+        deltaVMps: Float = 0f,
+        saturated: Boolean = false
     ): Boolean {
         if (seq <= lastSeq || peakG <= 0f) return false
         lastSeq = seq
@@ -101,7 +127,10 @@ class ImpactHistoryTracker(private val maxItems: Int = 10) {
                 durationMs = durationMs,
                 peakJerkGPerSec = peakJerkGPerSec,
                 thresholdG = thresholdG,
-                windowMs = windowMs
+                windowMs = windowMs,
+                impulseGms = impulseGms,
+                deltaVMps = deltaVMps,
+                saturated = saturated
             )
         )
         return true
@@ -113,6 +142,23 @@ class ImpactHistoryTracker(private val maxItems: Int = 10) {
         items.clear()
         lastSeq = 0
         counter = 0
+    }
+}
+
+/**
+ * Equal-temperament pitch converter (A4 = 440 Hz) for acoustic peak diagnostics.
+ */
+object MusicalNoteHelper {
+    private val NOTE_NAMES = arrayOf("C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B")
+
+    fun formatPitch(freqHz: Float): String {
+        if (!freqHz.isFinite() || freqHz < 20f || freqHz > 16000f) return "---"
+        val midiExact = 69.0 + 12.0 * (ln(freqHz.toDouble() / 440.0) / ln(2.0))
+        val midi = midiExact.roundToInt()
+        val cents = ((midiExact - midi) * 100.0).roundToInt()
+        val noteIdx = ((midi % 12) + 12) % 12
+        val octave = (midi / 12) - 1
+        return String.format(Locale.US, "%s%d %+dc", NOTE_NAMES[noteIdx], octave, cents)
     }
 }
 

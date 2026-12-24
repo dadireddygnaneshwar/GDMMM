@@ -7,7 +7,6 @@
 #include <cstdint>
 
 namespace {
-// Single static engine instances (zero heap allocation across runtime).
 vibrascope::AudioEngine g_audio_engine;
 vibrascope::SensorDsp g_sensor_dsp;
 
@@ -70,6 +69,11 @@ Java_com_vibrascope_nativebridge_NativeDspBridge_getMagTraceBuffer(JNIEnv* env, 
 }
 
 JNIEXPORT jobject JNICALL
+Java_com_vibrascope_nativebridge_NativeDspBridge_getMagFftBuffer(JNIEnv* env, jobject) {
+    return wrapFloatBuffer(env, g_sensor_dsp.magMagDbData(), vibrascope::SensorDsp::kMagFftBins);
+}
+
+JNIEXPORT jobject JNICALL
 Java_com_vibrascope_nativebridge_NativeDspBridge_getMagTelemetryBuffer(JNIEnv* env, jobject) {
     return wrapFloatBuffer(
         env, g_sensor_dsp.magTelemetryData(), vibrascope::SensorDsp::kMagTelemetrySize
@@ -126,8 +130,13 @@ Java_com_vibrascope_nativebridge_NativeDspBridge_configureAudioFft(
 }
 
 JNIEXPORT void JNICALL
-Java_com_vibrascope_nativebridge_NativeDspBridge_setAWeighting(JNIEnv*, jobject, jboolean enabled) {
-    g_audio_engine.setAWeighting(enabled == JNI_TRUE);
+Java_com_vibrascope_nativebridge_NativeDspBridge_setWeightingMode(JNIEnv*, jobject, jint mode) {
+    g_audio_engine.setWeightingMode(static_cast<vibrascope::WeightingMode>(mode));
+}
+
+JNIEXPORT void JNICALL
+Java_com_vibrascope_nativebridge_NativeDspBridge_setAudioSmoothing(JNIEnv*, jobject, jint mode) {
+    g_audio_engine.setSmoothing(mode);
 }
 
 JNIEXPORT void JNICALL
@@ -138,6 +147,11 @@ Java_com_vibrascope_nativebridge_NativeDspBridge_setPeakHoldMode(JNIEnv*, jobjec
 JNIEXPORT void JNICALL
 Java_com_vibrascope_nativebridge_NativeDspBridge_resetPeakHold(JNIEnv*, jobject) {
     g_audio_engine.resetPeakHold();
+}
+
+JNIEXPORT void JNICALL
+Java_com_vibrascope_nativebridge_NativeDspBridge_resetLeq(JNIEnv*, jobject) {
+    g_audio_engine.resetLeq();
 }
 
 JNIEXPORT void JNICALL
@@ -210,6 +224,16 @@ Java_com_vibrascope_nativebridge_NativeDspBridge_configureVibroFft(
 }
 
 JNIEXPORT void JNICALL
+Java_com_vibrascope_nativebridge_NativeDspBridge_setVibroSmoothing(JNIEnv*, jobject, jint mode) {
+    g_sensor_dsp.setVibroSmoothing(mode);
+}
+
+JNIEXPORT void JNICALL
+Java_com_vibrascope_nativebridge_NativeDspBridge_setAccelMaxRangeMps2(JNIEnv*, jobject, jfloat maxRangeMps2) {
+    g_sensor_dsp.setAccelMaxRangeMps2(maxRangeMps2);
+}
+
+JNIEXPORT void JNICALL
 Java_com_vibrascope_nativebridge_NativeDspBridge_setMagTare(JNIEnv*, jobject) {
     g_sensor_dsp.setMagTare();
 }
@@ -217,6 +241,11 @@ Java_com_vibrascope_nativebridge_NativeDspBridge_setMagTare(JNIEnv*, jobject) {
 JNIEXPORT void JNICALL
 Java_com_vibrascope_nativebridge_NativeDspBridge_clearMagTare(JNIEnv*, jobject) {
     g_sensor_dsp.clearMagTare();
+}
+
+JNIEXPORT void JNICALL
+Java_com_vibrascope_nativebridge_NativeDspBridge_resetMagPeakHold(JNIEnv*, jobject) {
+    g_sensor_dsp.resetMagPeakHold();
 }
 
 JNIEXPORT void JNICALL

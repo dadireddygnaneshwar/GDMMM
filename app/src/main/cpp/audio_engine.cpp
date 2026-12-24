@@ -11,6 +11,7 @@ namespace vibrascope {
 namespace {
 constexpr const char* kLogTag = "VibraScopeAudio";
 constexpr double kTwoPi = 6.28318530717958647692;
+constexpr double kMinMeanSq = 2.5118864315e-10;  // -96 dBFS
 
 // 30 ISO standard 1/3-octave center frequencies (25 Hz to 20 kHz)
 constexpr float kOneThirdOctaveCenters[AudioEngine::kOneThirdOctaveBands] = {
@@ -20,13 +21,21 @@ constexpr float kOneThirdOctaveCenters[AudioEngine::kOneThirdOctaveBands] = {
     1600.0f, 2000.0f, 2500.0f, 3150.0f, 4000.0f, 5000.0f,
     6300.0f, 8000.0f, 10000.0f, 12500.0f, 16000.0f, 20000.0f
 };
+
+float meanSqToDbfs(double ms) noexcept {
+    return static_cast<float>(10.0 * std::log10(std::max(ms, kMinMeanSq)));
+}
 }  // namespace
 
 AudioEngine::AudioEngine() noexcept {
     fft_.configure(2048, WindowType::Hann);
     dc_blocker_ = Biquad::makeDcBlock(48000.0f, 12.0f);
     a_weight_filter_.configure(48000.0f);
+    c_weight_filter_.configure(48000.0f);
+    fast_coeff_ = static_cast<float>(1.0 - std::exp(-1.0 / (0.125 * 48000.0)));
+    slow_coeff_ = static_cast<float>(1.0 - std::exp(-1.0 / (1.000 * 48000.0)));
     std::fill_n(mag_db_, kMaxBins, -100.0f);
+    std::fill_n(display_db_, kMaxBins, -100.0f);
     std::fill_n(peak_hold_db_, kMaxBins, -100.0f);
     std::fill_n(octave_db_, kOneThirdOctaveBands, -100.0f);
 }
@@ -41,6 +50,14 @@ bool AudioEngine::startInput() noexcept {
     }
 
     input_ring_.reset();
+    std::memset(history_buf_, 0, sizeof(history_buf_));
+    history_write_ = 0;
+    fast_ms_z_ = fast_ms_a_ = fast_ms_c_ = kMinMeanSq;
+    slow_ms_z_ = slow_ms_a_ = slow_ms_c_ = kMinMeanSq;
+    leq_sum_z_ = leq_sum_a_ = leq_sum_c_ = 0.0;
+    leq_count_ = 0;
+    peak_dbfs_ = -96.0f;
+    smooth_init_ = false;
 
     AAudioStreamBuilder* builder = nullptr;
     aaudio_result_t res = AAudio_createStreamBuilder(&builder);
@@ -61,7 +78,6 @@ bool AudioEngine::startInput() noexcept {
 
     res = AAudioStreamBuilder_openStream(builder, &input_stream_);
     if (res != AAUDIO_OK || input_stream_ == nullptr) {
-        // Fallback preset for devices without UNPROCESSED mic path.
         AAudioStreamBuilder_setInputPreset(builder, AAUDIO_INPUT_PRESET_GENERIC);
         res = AAudioStreamBuilder_openStream(builder, &input_stream_);
     }
@@ -75,9 +91,13 @@ bool AudioEngine::startInput() noexcept {
 
     const int32_t actualSr = AAudioStream_getSampleRate(input_stream_);
     if (actualSr > 0) {
-        input_sample_rate_.store(static_cast<float>(actualSr), std::memory_order_relaxed);
-        dc_blocker_ = Biquad::makeDcBlock(static_cast<float>(actualSr), 12.0f);
-        a_weight_filter_.configure(static_cast<float>(actualSr));
+        const float fs = static_cast<float>(actualSr);
+        input_sample_rate_.store(fs, std::memory_order_relaxed);
+        dc_blocker_ = Biquad::makeDcBlock(fs, 12.0f);
+        a_weight_filter_.configure(fs);
+        c_weight_filter_.configure(fs);
+        fast_coeff_ = static_cast<float>(1.0 - std::exp(-1.0 / (0.125 * actualSr)));
+        slow_coeff_ = static_cast<float>(1.0 - std::exp(-1.0 / (1.000 * actualSr)));
     }
 
     res = AAudioStream_requestStart(input_stream_);
@@ -174,8 +194,14 @@ void AudioEngine::configureFft(std::size_t fftSize, WindowType window) noexcept 
     reconfig_pending_.store(true, std::memory_order_release);
 }
 
-void AudioEngine::setAWeighting(bool enabled) noexcept {
-    a_weighting_.store(enabled, std::memory_order_relaxed);
+void AudioEngine::setWeightingMode(WeightingMode mode) noexcept {
+    weighting_mode_.store(static_cast<int32_t>(mode), std::memory_order_relaxed);
+    smooth_init_ = false;
+    reset_peak_hold_.store(true, std::memory_order_release);
+}
+
+void AudioEngine::setSmoothing(int32_t mode) noexcept {
+    smoothing_mode_.store(std::clamp<int32_t>(mode, 0, 2), std::memory_order_relaxed);
 }
 
 void AudioEngine::setPeakHoldMode(int32_t mode) noexcept {
@@ -184,6 +210,10 @@ void AudioEngine::setPeakHoldMode(int32_t mode) noexcept {
 
 void AudioEngine::resetPeakHold() noexcept {
     reset_peak_hold_.store(true, std::memory_order_release);
+}
+
+void AudioEngine::resetLeq() noexcept {
+    reset_leq_.store(true, std::memory_order_release);
 }
 
 void AudioEngine::setSplOffsetDb(float offsetDb) noexcept {
@@ -207,7 +237,6 @@ void AudioEngine::setGeneratorSweepRange(float startHz, float endHz, float durat
 }
 
 void AudioEngine::setGeneratorGain(float gainLinear) noexcept {
-    // Safety limiter caps target gain at 0.85 (-1.4 dBFS).
     gen_target_gain_.store(std::clamp(gainLinear, 0.0f, 0.85f), std::memory_order_relaxed);
 }
 
@@ -224,9 +253,6 @@ aaudio_data_callback_result_t AudioEngine::onInputData(
 
     const auto* samples = static_cast<const float*>(audioData);
     const std::size_t count = static_cast<std::size_t>(numFrames);
-
-    // Zero-allocation push into lock-free SPSC ring buffer.
-    // If ring is temporarily full (UI stalled), drop oldest by leaving space.
     const std::size_t space = self->input_ring_.availableWrite();
     if (count <= space) {
         self->input_ring_.pushBulk(samples, count);
@@ -237,7 +263,6 @@ aaudio_data_callback_result_t AudioEngine::onInputData(
 }
 
 float AudioEngine::nextPinkNoiseSample() noexcept {
-    // Voss-McCartney algorithm with xorshift32 PRNG (strictly zero-alloc).
     auto nextUniform = [this]() noexcept -> float {
         uint32_t x = prng_state_;
         x ^= x << 13;
@@ -268,7 +293,6 @@ float AudioEngine::nextGeneratorSample(float sampleRate) noexcept {
     const float targetGain = (mode == GenMode::Off)
                                  ? 0.0f
                                  : gen_target_gain_.load(std::memory_order_relaxed);
-    // Smooth gain ramp to prevent clicks (~5 ms time constant).
     constexpr float kSmooth = 0.004f;
     gen_smoothed_gain_ += (targetGain - gen_smoothed_gain_) * kSmooth;
 
@@ -308,7 +332,6 @@ float AudioEngine::nextGeneratorSample(float sampleRate) noexcept {
             break;
     }
 
-    // Soft safety limiter keeping output strictly inside [-0.90, +0.90].
     const float out = sample * gen_smoothed_gain_;
     return std::clamp(std::tanh(out * 1.1f), -0.90f, 0.90f);
 }
@@ -354,10 +377,46 @@ void AudioEngine::onOutputError(
     }
 }
 
-void AudioEngine::computeOneThirdOctaveBands(float sampleRate, std::size_t fftSize) noexcept {
+void AudioEngine::drainInputRingContinuous() noexcept {
+    const double fc = static_cast<double>(fast_coeff_);
+    const double sc = static_cast<double>(slow_coeff_);
+
+    while (true) {
+        const std::size_t popped = input_ring_.popBulk(drain_chunk_, 512);
+        if (popped == 0) break;
+        for (std::size_t i = 0; i < popped; ++i) {
+            const float z = dc_blocker_.process(drain_chunk_[i]);
+            const float a = a_weight_filter_.process(z);
+            const float c = c_weight_filter_.process(z);
+
+            const double z2 = static_cast<double>(z) * static_cast<double>(z);
+            const double a2 = static_cast<double>(a) * static_cast<double>(a);
+            const double c2 = static_cast<double>(c) * static_cast<double>(c);
+
+            fast_ms_z_ += fc * (z2 - fast_ms_z_);
+            fast_ms_a_ += fc * (a2 - fast_ms_a_);
+            fast_ms_c_ += fc * (c2 - fast_ms_c_);
+
+            slow_ms_z_ += sc * (z2 - slow_ms_z_);
+            slow_ms_a_ += sc * (a2 - slow_ms_a_);
+            slow_ms_c_ += sc * (c2 - slow_ms_c_);
+
+            leq_sum_z_ += z2;
+            leq_sum_a_ += a2;
+            leq_sum_c_ += c2;
+            ++leq_count_;
+
+            history_buf_[history_write_] = z;
+            history_write_ = (history_write_ + 1) % kMaxFftSize;
+        }
+    }
+}
+
+void AudioEngine::computeOneThirdOctaveBands(float sampleRate, std::size_t fftSize, WeightingMode wMode) noexcept {
     const float binWidth = sampleRate / static_cast<float>(fftSize);
     const std::size_t bins = fftSize / 2 + 1;
     const float factor = 1.122462048f;  // 2^(1/6)
+    const double enbw = static_cast<double>(fft_.enbw());
 
     for (std::size_t b = 0; b < kOneThirdOctaveBands; ++b) {
         const float fc = kOneThirdOctaveCenters[b];
@@ -373,13 +432,21 @@ void AudioEngine::computeOneThirdOctaveBands(float sampleRate, std::size_t fftSi
             octave_db_[b] = -100.0f;
             continue;
         }
+
+        // Exact ENBW-corrected broadband Parseval RMS power sum across FFT bins.
         double powerSum = 0.0;
         for (std::size_t k = kStart; k <= kEnd; ++k) {
             const float m = mag_lin_[k];
             powerSum += static_cast<double>(m) * static_cast<double>(m);
         }
-        const float bandRms = static_cast<float>(std::sqrt(powerSum));
-        octave_db_[b] = 20.0f * std::log10(std::max(bandRms, 1e-5f));
+        const double bandRmsSq = (0.5 * powerSum) / enbw;
+        float bandDb = static_cast<float>(10.0 * std::log10(std::max(bandRmsSq, 1e-10)));
+        if (wMode == WeightingMode::A) {
+            bandDb += a_weight_filter_.magnitudeResponseDb(fc);
+        } else if (wMode == WeightingMode::C) {
+            bandDb += c_weight_filter_.magnitudeResponseDb(fc);
+        }
+        octave_db_[b] = std::max(-100.0f, bandDb);
     }
 }
 
@@ -390,123 +457,150 @@ void AudioEngine::computeAudioFrame() noexcept {
             static_cast<WindowType>(window_type_.load(std::memory_order_relaxed))
         );
         std::fill_n(peak_hold_db_, kMaxBins, -100.0f);
+        smooth_init_ = false;
     }
     if (reset_peak_hold_.exchange(false, std::memory_order_acquire)) {
         std::fill_n(peak_hold_db_, kMaxBins, -100.0f);
         peak_dbfs_ = -96.0f;
     }
+    if (reset_leq_.exchange(false, std::memory_order_acquire)) {
+        leq_sum_z_ = leq_sum_a_ = leq_sum_c_ = 0.0;
+        leq_count_ = 0;
+    }
+
+    // Drain all newly arrived samples continuously through DC-block + A/C filters (zero transients!).
+    drainInputRingContinuous();
 
     const std::size_t n = fft_.fftSize();
     const float sr = input_sample_rate_.load(std::memory_order_relaxed);
+    const auto wMode = static_cast<WeightingMode>(weighting_mode_.load(std::memory_order_relaxed));
 
-    // Drain excess unread samples so read pointer stays close to live audio.
-    const std::size_t avail = input_ring_.availableRead();
-    if (avail > n * 2) {
-        float discardBuf[512];
-        std::size_t toDrop = avail - n;
-        while (toDrop > 0) {
-            const std::size_t chunk = std::min<std::size_t>(toDrop, 512);
-            const std::size_t popped = input_ring_.popBulk(discardBuf, chunk);
-            if (popped == 0) break;
-            toDrop -= popped;
-        }
+    // Extract latest n chronological samples from history ring.
+    const std::size_t startIdx = (history_write_ + kMaxFftSize - n) % kMaxFftSize;
+    const std::size_t firstPart = kMaxFftSize - startIdx;
+    if (n <= firstPart) {
+        std::memcpy(linear_block_, history_buf_ + startIdx, n * sizeof(float));
+    } else {
+        std::memcpy(linear_block_, history_buf_ + startIdx, firstPart * sizeof(float));
+        std::memcpy(linear_block_ + firstPart, history_buf_, (n - firstPart) * sizeof(float));
     }
 
-    const std::size_t copied = input_ring_.copyLatest(raw_block_, n);
-    if (copied < n) {
-        // Shift left-padded zeros cleanly while warming up.
-        std::memmove(raw_block_ + (n - copied), raw_block_, copied * sizeof(float));
-        std::memset(raw_block_, 0, (n - copied) * sizeof(float));
-    }
-
-    // Apply DC-blocking filter and optional A-weighting filter for SPL.
-    const bool useAWeight = a_weighting_.load(std::memory_order_relaxed);
-    dc_blocker_.reset();
-    a_weight_filter_.reset();
-    double weightedSumSq = 0.0;
-    double rawSumSq = 0.0;
-    for (std::size_t i = 0; i < n; ++i) {
-        const float dcRemoved = dc_blocker_.process(raw_block_[i]);
-        rawSumSq += static_cast<double>(dcRemoved) * static_cast<double>(dcRemoved);
-        const float weighted = useAWeight ? a_weight_filter_.process(dcRemoved) : dcRemoved;
-        weightedSumSq += static_cast<double>(weighted) * static_cast<double>(weighted);
-        filtered_block_[i] = dcRemoved;
-    }
-
-    // Copy waveform output (latest kWaveSamples).
+    // Waveform display output + Crest Factor (peak / RMS in dB).
     const std::size_t waveCopy = std::min(kWaveSamples, n);
     std::memset(wave_out_, 0, sizeof(wave_out_));
     std::memcpy(
         wave_out_ + (kWaveSamples - waveCopy),
-        filtered_block_ + (n - waveCopy),
+        linear_block_ + (n - waveCopy),
         waveCopy * sizeof(float)
     );
-
-    const float rmsZ = static_cast<float>(std::sqrt(rawSumSq / static_cast<double>(n)));
-    const float rmsA = static_cast<float>(std::sqrt(weightedSumSq / static_cast<double>(n)));
-    const float activeRms = useAWeight ? rmsA : rmsZ;
-    const float instDbfs = 20.0f * std::log10(std::max(activeRms, 1.58489e-5f));  // floor -96 dBFS
-    smoothed_dbfs_ = (instDbfs > smoothed_dbfs_)
-                         ? (smoothed_dbfs_ * 0.45f + instDbfs * 0.55f)
-                         : (smoothed_dbfs_ * 0.88f + instDbfs * 0.12f);
-    if (instDbfs > peak_dbfs_) {
-        peak_dbfs_ = instDbfs;
+    float blockPeak = 0.0f;
+    for (std::size_t i = n - waveCopy; i < n; ++i) {
+        const float a = std::fabs(linear_block_[i]);
+        if (a > blockPeak) blockPeak = a;
     }
 
-    fft_.computeMagnitudeSpectrum(filtered_block_, mag_lin_, mag_db_, -100.0f);
+    const float blockRmsZ = fft_.computeMagnitudeSpectrum(linear_block_, mag_lin_, mag_db_, -100.0f);
+    const float crestFactorDb =
+        (blockRmsZ > 1e-5f) ? (20.0f * std::log10(std::max(blockPeak / blockRmsZ, 1.0f))) : 0.0f;
 
+    // Exact ENBW-corrected 1/3-octave bands (computed from unweighted mag_lin_ + weighting at center freq).
+    computeOneThirdOctaveBands(sr, n, wMode);
+
+    // Apply visual weighting curve to FFT bins when A or C weighting is selected.
     const std::size_t bins = fft_.numBins();
     const float binWidth = sr / static_cast<float>(n);
-
-    // Apply A-weighting response curve visually to spectrum when toggled on.
-    if (useAWeight) {
+    if (wMode == WeightingMode::A) {
         for (std::size_t k = 1; k < bins; ++k) {
-            const float f = static_cast<float>(k) * binWidth;
-            const float aDb = a_weight_filter_.magnitudeResponseDb(f);
-            mag_db_[k] = std::max(-100.0f, mag_db_[k] + aDb);
-            mag_lin_[k] = std::pow(10.0f, mag_db_[k] / 20.0f);
+            mag_db_[k] = std::max(-100.0f, mag_db_[k] + a_weight_filter_.magnitudeResponseDb(k * binWidth));
+        }
+    } else if (wMode == WeightingMode::C) {
+        for (std::size_t k = 1; k < bins; ++k) {
+            mag_db_[k] = std::max(-100.0f, mag_db_[k] + c_weight_filter_.magnitudeResponseDb(k * binWidth));
         }
     }
 
-    // Update peak hold trace.
+    // Optional exponential spectrum smoothing.
+    const int32_t smMode = smoothing_mode_.load(std::memory_order_relaxed);
+    if (!smooth_init_ || smMode == 0) {
+        std::memcpy(display_db_, mag_db_, bins * sizeof(float));
+        smooth_init_ = true;
+    } else {
+        const float alpha = (smMode == 1) ? 0.35f : 0.12f;
+        for (std::size_t k = 0; k < bins; ++k) {
+            display_db_[k] = display_db_[k] * (1.0f - alpha) + mag_db_[k] * alpha;
+        }
+    }
+
+    // Peak Hold trace.
     const int32_t phMode = peak_hold_mode_.load(std::memory_order_relaxed);
     if (phMode == 0) {
-        std::memcpy(peak_hold_db_, mag_db_, bins * sizeof(float));
+        std::memcpy(peak_hold_db_, display_db_, bins * sizeof(float));
     } else if (phMode == 1) {
         for (std::size_t k = 0; k < bins; ++k) {
-            peak_hold_db_[k] = std::max(mag_db_[k], peak_hold_db_[k] - 0.35f);
+            peak_hold_db_[k] = std::max(display_db_[k], peak_hold_db_[k] - 0.35f);
         }
     } else {
         for (std::size_t k = 0; k < bins; ++k) {
-            if (mag_db_[k] > peak_hold_db_[k]) {
-                peak_hold_db_[k] = mag_db_[k];
+            if (display_db_[k] > peak_hold_db_[k]) {
+                peak_hold_db_[k] = display_db_[k];
             }
         }
     }
 
-    computeOneThirdOctaveBands(sr, n);
-
-    float peakFreqHz = 0.0f;
-    float peakBinDb = -100.0f;
-    fft_.findPeakParabolic(mag_db_, sr, 20.0f, sr * 0.48f, peakFreqHz, peakBinDb);
+    const HarmonicAnalysis ha = fft_.analyzeHarmonics(display_db_, sr, 20.0f, sr * 0.48f, -92.0f, 8.0f);
 
     const float splOffset = spl_offset_db_.load(std::memory_order_relaxed);
+    const float dbaFast = meanSqToDbfs(fast_ms_a_) + splOffset;
+    const float dbcFast = meanSqToDbfs(fast_ms_c_) + splOffset;
+    const float dbzFast = meanSqToDbfs(fast_ms_z_) + splOffset;
+
+    double activeFastMs = fast_ms_a_;
+    double activeSlowMs = slow_ms_a_;
+    double activeLeqSum = leq_sum_a_;
+    if (wMode == WeightingMode::Z) {
+        activeFastMs = fast_ms_z_;
+        activeSlowMs = slow_ms_z_;
+        activeLeqSum = leq_sum_z_;
+    } else if (wMode == WeightingMode::C) {
+        activeFastMs = fast_ms_c_;
+        activeSlowMs = slow_ms_c_;
+        activeLeqSum = leq_sum_c_;
+    }
+
+    const float fastDbfs = meanSqToDbfs(activeFastMs);
+    const float slowSpl = meanSqToDbfs(activeSlowMs) + splOffset;
+    const float leqSpl =
+        (leq_count_ > 0)
+            ? (meanSqToDbfs(activeLeqSum / static_cast<double>(leq_count_)) + splOffset)
+            : (fastDbfs + splOffset);
+    if (fastDbfs > peak_dbfs_) {
+        peak_dbfs_ = fastDbfs;
+    }
+
     telemetry_[0] = sr;
-    telemetry_[1] = smoothed_dbfs_;
-    telemetry_[2] = smoothed_dbfs_ + splOffset;
+    telemetry_[1] = fastDbfs;
+    telemetry_[2] = fastDbfs + splOffset;
     telemetry_[3] = peak_dbfs_;
     telemetry_[4] = peak_dbfs_ + splOffset;
-    telemetry_[5] = peakFreqHz;
-    telemetry_[6] = peakBinDb;
+    telemetry_[5] = ha.fundamentalHz;
+    telemetry_[6] = ha.fundamentalDb;
     telemetry_[7] = static_cast<float>(bins);
     telemetry_[8] = static_cast<float>(n);
-    telemetry_[9] = useAWeight ? 1.0f : 0.0f;
+    telemetry_[9] = static_cast<float>(wMode);
     telemetry_[10] = input_running_.load(std::memory_order_relaxed) ? 1.0f : 0.0f;
     telemetry_[11] = output_running_.load(std::memory_order_relaxed) ? 1.0f : 0.0f;
-    telemetry_[12] = 0.0f;
-    telemetry_[13] = 0.0f;
-    telemetry_[14] = 0.0f;
-    telemetry_[15] = 0.0f;
+    telemetry_[12] = dbaFast;
+    telemetry_[13] = dbcFast;
+    telemetry_[14] = dbzFast;
+    telemetry_[15] = slowSpl;
+    telemetry_[16] = leqSpl;
+    telemetry_[17] = crestFactorDb;
+    telemetry_[18] = ha.thdPercent;
+    telemetry_[19] = ha.snrDb;
+    telemetry_[20] = ha.noiseFloorDb;
+    telemetry_[21] = 0.0f;
+    telemetry_[22] = 0.0f;
+    telemetry_[23] = 0.0f;
 }
 
 }  // namespace vibrascope

@@ -9,10 +9,12 @@ import java.nio.FloatBuffer
 data class AudioConfig(
     val fftSize: Int = 2048,
     val windowKind: WindowKind = WindowKind.HANN,
-    val aWeighting: Boolean = true,
+    val weightingMode: WeightingMode = WeightingMode.A,
+    val smoothingMode: SmoothingMode = SmoothingMode.MED,
     val peakHoldMode: PeakHoldMode = PeakHoldMode.DECAY,
     val showOctaveBars: Boolean = false,
     val showWaterfall: Boolean = false,
+    val showScope: Boolean = false,
     val splOffsetDb: Float = CalibrationStore.DEFAULT_SPL_OFFSET_DB,
     val genMode: GeneratorMode = GeneratorMode.OFF,
     val genFreqHz: Float = 1000f,
@@ -28,7 +30,7 @@ data class AudioConfig(
 class AudioRepository(private val calibrationStore: CalibrationStore) {
     private val _config = MutableStateFlow(
         AudioConfig(
-            aWeighting = calibrationStore.aWeightingEnabled,
+            weightingMode = calibrationStore.weightingMode,
             splOffsetDb = calibrationStore.splOffsetDb
         )
     )
@@ -43,7 +45,8 @@ class AudioRepository(private val calibrationStore: CalibrationStore) {
     fun applyInitialConfig() {
         val c = _config.value
         NativeDspBridge.configureAudioFft(c.fftSize, c.windowKind.nativeId)
-        NativeDspBridge.setAWeighting(c.aWeighting)
+        NativeDspBridge.setWeightingMode(c.weightingMode.nativeId)
+        NativeDspBridge.setAudioSmoothing(c.smoothingMode.nativeId)
         NativeDspBridge.setPeakHoldMode(c.peakHoldMode.nativeId)
         NativeDspBridge.setSplOffsetDb(c.splOffsetDb)
         pushGeneratorParams(c)
@@ -87,10 +90,15 @@ class AudioRepository(private val calibrationStore: CalibrationStore) {
         NativeDspBridge.configureAudioFft(c.fftSize, c.windowKind.nativeId)
     }
 
-    fun setAWeighting(enabled: Boolean) {
-        calibrationStore.aWeightingEnabled = enabled
-        _config.value = _config.value.copy(aWeighting = enabled)
-        NativeDspBridge.setAWeighting(enabled)
+    fun setWeightingMode(mode: WeightingMode) {
+        calibrationStore.weightingMode = mode
+        _config.value = _config.value.copy(weightingMode = mode)
+        NativeDspBridge.setWeightingMode(mode.nativeId)
+    }
+
+    fun setSmoothingMode(mode: SmoothingMode) {
+        _config.value = _config.value.copy(smoothingMode = mode)
+        NativeDspBridge.setAudioSmoothing(mode.nativeId)
     }
 
     fun setPeakHoldMode(mode: PeakHoldMode) {
@@ -102,12 +110,20 @@ class AudioRepository(private val calibrationStore: CalibrationStore) {
         NativeDspBridge.resetPeakHold()
     }
 
+    fun resetLeq() {
+        NativeDspBridge.resetLeq()
+    }
+
     fun setShowOctaveBars(show: Boolean) {
         _config.value = _config.value.copy(showOctaveBars = show)
     }
 
     fun setShowWaterfall(show: Boolean) {
         _config.value = _config.value.copy(showWaterfall = show)
+    }
+
+    fun setShowScope(show: Boolean) {
+        _config.value = _config.value.copy(showScope = show)
     }
 
     fun setSplOffsetDb(offsetDb: Float) {

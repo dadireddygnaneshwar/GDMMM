@@ -14,13 +14,16 @@ enum class WindowType : int32_t {
 struct HarmonicAnalysis {
     float fundamentalHz = 0.0f;
     float fundamentalDb = -120.0f;
+    float noiseFloorDb = -120.0f;
+    float snrDb = 0.0f;
+    float thdPercent = 0.0f;
     float harmonic2Hz = 0.0f;
     float harmonic2RelDb = -120.0f;  // relative to f0
     float harmonic3Hz = 0.0f;
     float harmonic3RelDb = -120.0f;  // relative to f0
     float harmonic4Hz = 0.0f;
     float harmonic4RelDb = -120.0f;  // relative to f0
-    int32_t diagnosticFlag = 0;      // 0=OK, 1=Unbalance(1x), 2=Misalignment(2x/3x), 3=Harmonics/Bearing
+    int32_t diagnosticFlag = 0;      // 0=OK/Quiet, 1=Unbalance(1x), 2=Misalignment(2x), 3=Harmonics/Bearing
 };
 
 /**
@@ -66,6 +69,22 @@ private:
 };
 
 /**
+ * IEC 61672 C-weighting filter implemented as 2 cascaded Biquads.
+ * Dynamically computed for any sample rate via bilinear transform (0 dB @ 1 kHz).
+ */
+class CWeightingFilter {
+public:
+    void configure(float sampleRate) noexcept;
+    void reset() noexcept;
+    float process(float x) noexcept;
+    float magnitudeResponseDb(float freqHz) const noexcept;
+
+private:
+    Biquad stages_[2]{};
+    float sample_rate_ = 48000.0f;
+};
+
+/**
  * Self-contained, zero-allocation (after configure) in-place Radix-2 Cooley-Tukey FFT.
  * Supports sizes: 256, 512, 1024, 2048, 4096, 8192.
  */
@@ -80,9 +99,12 @@ public:
     std::size_t fftSize() const noexcept { return size_; }
     std::size_t numBins() const noexcept { return size_ / 2 + 1; }
     WindowType windowType() const noexcept { return window_type_; }
+    float coherentGain() const noexcept { return coherent_gain_; }
+    /** Equivalent Noise Bandwidth in bins (exact Parseval correction for broadband summation). */
+    float enbw() const noexcept { return enbw_; }
 
     /**
-     * Compute magnitude spectrum (linear amplitude and dBFS) from `size_` real input samples.
+     * Compute single-sided magnitude spectrum (peak linear amplitude and dB) from `size_` real samples.
      * Writes `numBins()` elements into `outMagLinear` (if non-null) and `outMagDb` (if non-null).
      * Returns RMS of the unwindowed input block. Zero heap allocations.
      */
@@ -95,7 +117,7 @@ public:
 
     /**
      * Find dominant peak in [minHz, maxHz] using parabolic (quadratic) interpolation
-     * on the dB magnitude spectrum for sub-bin frequency accuracy.
+     * (5-point quadratic fit for Flat-Top window) on the dB magnitude spectrum.
      */
     bool findPeakParabolic(
         const float* magDb,
@@ -107,18 +129,43 @@ public:
     ) const noexcept;
 
     /**
-     * Detect fundamental f0 in [minHz, maxHz] and measure 2x, 3x, 4x harmonics relative to f0.
+     * Robust noise floor estimate in dB (median of stride-sampled bins in [minHz, maxHz]).
+     * Zero heap allocations.
+     */
+    float estimateNoiseFloorDb(
+        const float* magDb,
+        float sampleRate,
+        float minHz,
+        float maxHz
+    ) const noexcept;
+
+    /**
+     * Detect fundamental f0 in [minHz, maxHz], measure 2x/3x/4x harmonics relative to f0,
+     * compute noise floor, SNR, and THD% (harmonics 2x..5x).
+     * Only sets diagnostic fault flags when SNR >= minSnrDb.
      */
     HarmonicAnalysis analyzeHarmonics(
         const float* magDb,
         float sampleRate,
         float minHz,
         float maxHz,
-        float minPeakDb = -90.0f
+        float minPeakDb = -90.0f,
+        float minSnrDb = 10.0f
     ) const noexcept;
 
     /**
-     * In-place complex Radix-2 Cooley-Tukey FFT over pre-populated real_/imag_ buffers.
+     * Frequency-domain Parseval integration of single-sided acceleration peak spectrum (m/s^2)
+     * into ISO 20816-3 band-limited RMS vibration velocity (mm/s).
+     */
+    float computeBandRmsVelocityMmPerSec(
+        const float* magLinearMps2,
+        float sampleRate,
+        float minHz,
+        float maxHz
+    ) const noexcept;
+
+    /**
+     * In-place complex Radix-2 Cooley-Tukey FFT.
      */
     void executeInPlace(float* real, float* imag) const noexcept;
 
@@ -132,6 +179,7 @@ private:
     int log2_size_ = 10;
     WindowType window_type_ = WindowType::Hann;
     float coherent_gain_ = 0.5f;
+    float enbw_ = 1.5f;
 
     // Static preallocated scratch & LUT arrays (zero dynamic memory allocation).
     uint16_t bit_rev_[kMaxFftSize]{};

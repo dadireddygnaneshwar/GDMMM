@@ -13,17 +13,18 @@ object NativeDspBridge {
     const val AUDIO_MAX_BINS = 4097
     const val AUDIO_WAVE_SAMPLES = 1024
     const val AUDIO_OCTAVE_BANDS = 30
-    const val AUDIO_TELEMETRY_SIZE = 16
+    const val AUDIO_TELEMETRY_SIZE = 24
 
     const val VIBRO_MAX_BINS = 1025
     const val VIBRO_WAVE_SAMPLES = 512
-    const val VIBRO_TELEMETRY_SIZE = 16
+    const val VIBRO_TELEMETRY_SIZE = 24
 
     const val MAG_TRACE_SIZE = 256
-    const val MAG_TELEMETRY_SIZE = 12
+    const val MAG_FFT_BINS = 129
+    const val MAG_TELEMETRY_SIZE = 16
 
     const val IMPACT_OUT_SIZE = 1024
-    const val IMPACT_TELEMETRY_SIZE = 12
+    const val IMPACT_TELEMETRY_SIZE = 16
 
     init {
         System.loadLibrary("vibrascope_dsp")
@@ -40,6 +41,7 @@ object NativeDspBridge {
     val vibroTelemetry: FloatBuffer by lazy { getVibroTelemetryBuffer().asNativeFloatBuffer() }
 
     val magTrace: FloatBuffer by lazy { getMagTraceBuffer().asNativeFloatBuffer() }
+    val magFftDb: FloatBuffer by lazy { getMagFftBuffer().asNativeFloatBuffer() }
     val magTelemetry: FloatBuffer by lazy { getMagTelemetryBuffer().asNativeFloatBuffer() }
 
     val impactWave: FloatBuffer by lazy { getImpactWaveBuffer().asNativeFloatBuffer() }
@@ -60,6 +62,7 @@ object NativeDspBridge {
     private external fun getVibroTelemetryBuffer(): ByteBuffer
 
     private external fun getMagTraceBuffer(): ByteBuffer
+    private external fun getMagFftBuffer(): ByteBuffer
     private external fun getMagTelemetryBuffer(): ByteBuffer
 
     private external fun getImpactWaveBuffer(): ByteBuffer
@@ -72,9 +75,11 @@ object NativeDspBridge {
     external fun stopAudioOutput()
     external fun stopAllAudio()
     external fun configureAudioFft(fftSize: Int, windowType: Int)
-    external fun setAWeighting(enabled: Boolean)
+    external fun setWeightingMode(mode: Int)
+    external fun setAudioSmoothing(mode: Int)
     external fun setPeakHoldMode(mode: Int)
     external fun resetPeakHold()
+    external fun resetLeq()
     external fun setSplOffsetDb(offsetDb: Float)
     external fun setGeneratorParams(
         mode: Int,
@@ -94,8 +99,11 @@ object NativeDspBridge {
     external fun setVibroAxis(axis: Int)
     external fun setGravityRemoval(enabled: Boolean)
     external fun configureVibroFft(fftSize: Int, windowType: Int)
+    external fun setVibroSmoothing(mode: Int)
+    external fun setAccelMaxRangeMps2(maxRangeMps2: Float)
     external fun setMagTare()
     external fun clearMagTare()
+    external fun resetMagPeakHold()
     external fun setImpactThresholdG(thresholdG: Float)
     external fun setImpactAutoRearm(autoRearm: Boolean)
     external fun armImpactTrigger()

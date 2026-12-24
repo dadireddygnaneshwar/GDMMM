@@ -7,6 +7,8 @@ interface KeyValueStorage {
     fun putFloat(key: String, value: Float)
     fun getBoolean(key: String, defaultValue: Boolean): Boolean
     fun putBoolean(key: String, value: Boolean)
+    fun getInt(key: String, defaultValue: Int): Int
+    fun putInt(key: String, value: Int)
 }
 
 class SharedPrefsStorage(context: Context) : KeyValueStorage {
@@ -26,6 +28,11 @@ class SharedPrefsStorage(context: Context) : KeyValueStorage {
     override fun putBoolean(key: String, value: Boolean) {
         prefs.edit().putBoolean(key, value).apply()
     }
+
+    override fun getInt(key: String, defaultValue: Int): Int = prefs.getInt(key, defaultValue)
+    override fun putInt(key: String, value: Int) {
+        prefs.edit().putInt(key, value).apply()
+    }
 }
 
 class CalibrationStore(private val storage: KeyValueStorage) {
@@ -33,9 +40,9 @@ class CalibrationStore(private val storage: KeyValueStorage) {
         get() = storage.getFloat(KEY_SPL_OFFSET_DB, DEFAULT_SPL_OFFSET_DB).coerceIn(40f, 150f)
         set(value) = storage.putFloat(KEY_SPL_OFFSET_DB, value.coerceIn(40f, 150f))
 
-    var aWeightingEnabled: Boolean
-        get() = storage.getBoolean(KEY_A_WEIGHTING, true)
-        set(value) = storage.putBoolean(KEY_A_WEIGHTING, value)
+    var weightingMode: WeightingMode
+        get() = WeightingMode.fromNative(storage.getInt(KEY_WEIGHTING_MODE, WeightingMode.A.nativeId))
+        set(value) = storage.putInt(KEY_WEIGHTING_MODE, value.nativeId)
 
     var gravityRemovalEnabled: Boolean
         get() = storage.getBoolean(KEY_GRAVITY_REMOVAL, true)
@@ -47,7 +54,7 @@ class CalibrationStore(private val storage: KeyValueStorage) {
 
     companion object {
         const val KEY_SPL_OFFSET_DB = "spl_offset_db"
-        const val KEY_A_WEIGHTING = "a_weighting"
+        const val KEY_WEIGHTING_MODE = "weighting_mode"
         const val KEY_GRAVITY_REMOVAL = "gravity_removal"
         const val KEY_IMPACT_THRESHOLD_G = "impact_threshold_g"
 

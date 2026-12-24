@@ -6,32 +6,105 @@
 
 namespace vibrascope {
 
+namespace {
+constexpr float kRadToDeg = 57.29577951308232f;
+
+int32_t classifyIso20816Zone(float rmsVelMmS) noexcept {
+    // ISO 20816-3 Group 2 / Class I-II reference boundaries (mm/s RMS):
+    // A (Good): < 1.8 | B (Acceptable): < 4.5 | C (Alert): < 11.2 | D (Danger): >= 11.2
+    if (rmsVelMmS < 1.8f) return 0;
+    if (rmsVelMmS < 4.5f) return 1;
+    if (rmsVelMmS < 11.2f) return 2;
+    return 3;
+}
+
+int32_t detectMainsFlag(float freqHz) noexcept {
+    if (freqHz <= 0.0f) return 0;
+    if (std::fabs(freqHz - 50.0f) <= 1.0f || std::fabs(freqHz - 100.0f) <= 1.2f) return 50;
+    if (std::fabs(freqHz - 60.0f) <= 1.0f || std::fabs(freqHz - 120.0f) <= 1.2f) return 60;
+    return 0;
+}
+}  // namespace
+
+// ---------- RateEstimator ----------
+
+void RateEstimator::reset(float initialHz) noexcept {
+    last_ts_ = 0;
+    write_idx_ = 0;
+    count_ = 0;
+    std::memset(dt_ring_, 0, sizeof(dt_ring_));
+    estimated_hz_.store(initialHz, std::memory_order_relaxed);
+}
+
+void RateEstimator::pushTimestamp(int64_t timestampNs) noexcept {
+    if (last_ts_ > 0 && timestampNs > last_ts_) {
+        const int64_t dtNs = timestampNs - last_ts_;
+        // Accept plausible MEMS hardware periods: 0.25 ms (4 kHz) .. 250 ms (4 Hz)
+        if (dtNs >= 250000LL && dtNs <= 250000000LL) {
+            dt_ring_[write_idx_] = dtNs;
+            write_idx_ = (write_idx_ + 1) % kWindow;
+            if (count_ < kWindow) ++count_;
+
+            if (count_ >= 4) {
+                int64_t sorted[kWindow];
+                for (std::size_t i = 0; i < count_; ++i) {
+                    sorted[i] = dt_ring_[i];
+                }
+                std::sort(sorted, sorted + count_);
+                const std::size_t trim = (count_ >= 8) ? 2 : 1;
+                int64_t sum = 0;
+                std::size_t used = 0;
+                for (std::size_t i = trim; i < count_ - trim; ++i) {
+                    sum += sorted[i];
+                    ++used;
+                }
+                if (used > 0 && sum > 0) {
+                    const double meanDt = static_cast<double>(sum) / static_cast<double>(used);
+                    estimated_hz_.store(static_cast<float>(1.0e9 / meanDt), std::memory_order_relaxed);
+                }
+            } else {
+                estimated_hz_.store(1.0e9f / static_cast<float>(dtNs), std::memory_order_relaxed);
+            }
+        }
+    }
+    last_ts_ = timestampNs;
+}
+
+// ---------- SensorDsp ----------
+
 SensorDsp::SensorDsp() noexcept {
     vibro_fft_.configure(512, WindowType::Hann);
+    mag_fft_.configure(kMagTraceSize, WindowType::Hann);
     resetAll();
 }
 
 void SensorDsp::resetAll() noexcept {
-    last_accel_ts_ = 0;
-    last_gyro_ts_ = 0;
-    last_mag_ts_ = 0;
+    accel_rate_.reset(100.0f);
+    gyro_rate_.reset(0.0f);
+    mag_rate_.reset(0.0f);
+
     grav_init_ = false;
     grav_x_ = grav_y_ = grav_z_ = 0.0f;
+    grav_mag_ = kGravity;
 
     vibro_ring_.reset();
     std::memset(vibro_fft_input_, 0, sizeof(vibro_fft_input_));
     std::memset(vibro_mag_lin_, 0, sizeof(vibro_mag_lin_));
-    std::fill_n(vibro_mag_db_, kMaxVibroBins, -120.0f);
+    std::fill_n(vibro_mag_db_, kMaxVibroBins, -100.0f);
+    std::fill_n(vibro_display_db_, kMaxVibroBins, -100.0f);
+    vibro_smooth_init_ = false;
     std::memset(vibro_wave_, 0, sizeof(vibro_wave_));
     std::memset(vibro_telemetry_, 0, sizeof(vibro_telemetry_));
 
     std::memset(mag_ring_, 0, sizeof(mag_ring_));
     std::memset(mag_trace_, 0, sizeof(mag_trace_));
+    std::memset(mag_fft_input_, 0, sizeof(mag_fft_input_));
+    std::memset(mag_fft_lin_, 0, sizeof(mag_fft_lin_));
+    std::fill_n(mag_fft_db_, kMagFftBins, -80.0f);
     std::memset(mag_telemetry_, 0, sizeof(mag_telemetry_));
     mag_write_idx_ = 0;
     mag_count_ = 0;
-    mag_ac_hp_ = 0.0f;
-    mag_prev_delta_ = 0.0f;
+    mag_peak_delta_ut_ = 0.0f;
 
     std::memset(impact_ring_, 0, sizeof(impact_ring_));
     std::fill_n(impact_wave_g_, kImpactOutSize, 1.0f);
@@ -41,14 +114,21 @@ void SensorDsp::resetAll() noexcept {
     trigger_post_count_ = 0;
     trigger_state_.store(static_cast<int32_t>(TriggerState::Armed), std::memory_order_relaxed);
     impact_valid_samples_.store(0, std::memory_order_relaxed);
+    impact_trigger_norm_x_.store(0.25f, std::memory_order_relaxed);
+    impact_impulse_gms_.store(0.0f, std::memory_order_relaxed);
+    impact_delta_v_mps_.store(0.0f, std::memory_order_relaxed);
+    impact_capture_hz_.store(0.0f, std::memory_order_relaxed);
+    impact_saturated_.store(false, std::memory_order_relaxed);
 }
 
 void SensorDsp::setVibroAxis(VibroAxis axis) noexcept {
     vibro_axis_.store(static_cast<int32_t>(axis), std::memory_order_relaxed);
+    vibro_smooth_init_ = false;
 }
 
 void SensorDsp::setGravityRemoval(bool enabled) noexcept {
     remove_gravity_.store(enabled, std::memory_order_relaxed);
+    vibro_smooth_init_ = false;
 }
 
 void SensorDsp::configureVibroFft(std::size_t fftSize, WindowType window) noexcept {
@@ -58,8 +138,19 @@ void SensorDsp::configureVibroFft(std::size_t fftSize, WindowType window) noexce
     vibro_reconfig_pending_.store(true, std::memory_order_release);
 }
 
+void SensorDsp::setVibroSmoothing(int32_t mode) noexcept {
+    vibro_smoothing_.store(std::clamp<int32_t>(mode, 0, 2), std::memory_order_relaxed);
+}
+
+void SensorDsp::setAccelMaxRangeMps2(float maxRangeMps2) noexcept {
+    if (maxRangeMps2 > 1.0f) {
+        accel_max_range_g_.store(maxRangeMps2 / kGravity, std::memory_order_relaxed);
+    }
+}
+
 void SensorDsp::setMagTare() noexcept {
     mag_tare_request_.store(true, std::memory_order_release);
+    mag_peak_reset_req_.store(true, std::memory_order_release);
 }
 
 void SensorDsp::clearMagTare() noexcept {
@@ -67,6 +158,11 @@ void SensorDsp::clearMagTare() noexcept {
     mag_tare_x_.store(0.0f, std::memory_order_relaxed);
     mag_tare_y_.store(0.0f, std::memory_order_relaxed);
     mag_tare_z_.store(0.0f, std::memory_order_relaxed);
+    mag_peak_reset_req_.store(true, std::memory_order_release);
+}
+
+void SensorDsp::resetMagPeakHold() noexcept {
+    mag_peak_reset_req_.store(true, std::memory_order_release);
 }
 
 void SensorDsp::setImpactThresholdG(float thresholdG) noexcept {
@@ -90,67 +186,47 @@ void SensorDsp::disarmImpactTrigger() noexcept {
 void SensorDsp::forceImpactRearm() noexcept {
     trigger_post_count_ = 0;
     impact_valid_samples_.store(0, std::memory_order_relaxed);
+    impact_saturated_.store(false, std::memory_order_relaxed);
     trigger_state_.store(static_cast<int32_t>(TriggerState::Armed), std::memory_order_release);
 }
 
-void SensorDsp::updateRateEstimate(
-    int64_t timestampNs,
-    int64_t& lastTimestampNs,
-    std::atomic<float>& fsOut
-) noexcept {
-    if (lastTimestampNs > 0 && timestampNs > lastTimestampNs) {
-        const int64_t dtNs = timestampNs - lastTimestampNs;
-        // Reject impossible spikes (<0.5 ms or >250 ms)
-        if (dtNs >= 500000LL && dtNs <= 250000000LL) {
-            const float instFs = 1.0e9f / static_cast<float>(dtNs);
-            const float prev = fsOut.load(std::memory_order_relaxed);
-            const float next = (prev <= 1.0f) ? instFs : (prev * 0.92f + instFs * 0.08f);
-            fsOut.store(next, std::memory_order_relaxed);
-        }
-    }
-    lastTimestampNs = timestampNs;
-}
-
 void SensorDsp::onAccelSample(float x, float y, float z, int64_t timestampNs) noexcept {
-    updateRateEstimate(timestampNs, last_accel_ts_, accel_fs_);
+    accel_rate_.pushTimestamp(timestampNs);
 
-    // Low-pass gravity estimator (alpha ~ 0.95)
+    const float rawMag = std::sqrt(x * x + y * y + z * z);
+
+    // 1-pole gravity/DC estimator on X, Y, Z and raw 3D magnitude (removes per-device bias/scale error).
     if (!grav_init_) {
         grav_x_ = x;
         grav_y_ = y;
         grav_z_ = z;
+        grav_mag_ = rawMag;
         grav_init_ = true;
     } else {
-        constexpr float kAlpha = 0.95f;
+        constexpr float kAlpha = 0.96f;
         grav_x_ = kAlpha * grav_x_ + (1.0f - kAlpha) * x;
         grav_y_ = kAlpha * grav_y_ + (1.0f - kAlpha) * y;
         grav_z_ = kAlpha * grav_z_ + (1.0f - kAlpha) * z;
+        grav_mag_ = kAlpha * grav_mag_ + (1.0f - kAlpha) * rawMag;
     }
 
     const bool rmGrav = remove_gravity_.load(std::memory_order_relaxed);
-    const float sx = rmGrav ? (x - grav_x_) : x;
-    const float sy = rmGrav ? (y - grav_y_) : y;
-    const float sz = rmGrav ? (z - grav_z_) : z;
-
-    float axisVal = sz;
+    float axisVal = rmGrav ? (z - grav_z_) : z;
     switch (static_cast<VibroAxis>(vibro_axis_.load(std::memory_order_relaxed))) {
         case VibroAxis::X:
-            axisVal = sx;
+            axisVal = rmGrav ? (x - grav_x_) : x;
             break;
         case VibroAxis::Y:
-            axisVal = sy;
+            axisVal = rmGrav ? (y - grav_y_) : y;
             break;
         case VibroAxis::Z:
-            axisVal = sz;
+            axisVal = rmGrav ? (z - grav_z_) : z;
             break;
-        case VibroAxis::Magnitude3D: {
-            const float rawMag = std::sqrt(x * x + y * y + z * z);
-            axisVal = rmGrav ? (rawMag - kGravity) : rawMag;
+        case VibroAxis::Magnitude3D:
+            axisVal = rmGrav ? (rawMag - grav_mag_) : rawMag;
             break;
-        }
     }
 
-    // Keep SPSC ring advancing cleanly without ever stalling.
     if (vibro_ring_.availableWrite() == 0) {
         float discard = 0.0f;
         vibro_ring_.pop(discard);
@@ -158,16 +234,16 @@ void SensorDsp::onAccelSample(float x, float y, float z, int64_t timestampNs) no
     vibro_ring_.push(axisVal);
 
     // Impact trigger processing using raw total vector magnitude in G.
-    const float gMag = std::sqrt(x * x + y * y + z * z) / kGravity;
+    const float gMag = rawMag / kGravity;
     impact_live_g_.store(gMag, std::memory_order_relaxed);
 
-    impact_ring_[impact_write_idx_] = ImpactSample{gMag, 0.0f, timestampNs};
+    impact_ring_[impact_write_idx_] = ImpactSample{gMag, timestampNs};
     const std::size_t currentIdx = impact_write_idx_;
     impact_write_idx_ = (impact_write_idx_ + 1) % kImpactRingSize;
     ++impact_total_written_;
 
     const auto state = static_cast<TriggerState>(trigger_state_.load(std::memory_order_relaxed));
-    const float fs = std::clamp(accel_fs_.load(std::memory_order_relaxed), 20.0f, 1000.0f);
+    const float fs = std::clamp(accel_rate_.sampleRateHz(), 20.0f, 1000.0f);
 
     if (state == TriggerState::Armed) {
         const float thresh = impact_threshold_g_.load(std::memory_order_relaxed);
@@ -176,7 +252,7 @@ void SensorDsp::onAccelSample(float x, float y, float z, int64_t timestampNs) no
             trigger_ring_index_ = currentIdx;
             trigger_pre_count_ = std::clamp<std::size_t>(
                 static_cast<std::size_t>(fs * 0.5f),
-                8,
+                4,
                 std::min<std::size_t>(500, impact_total_written_ - 1)
             );
             trigger_post_target_ = std::clamp<std::size_t>(
@@ -212,17 +288,25 @@ void SensorDsp::finalizeImpactCapture() noexcept {
     const std::size_t startIdx =
         (trigger_ring_index_ + kImpactRingSize - trigger_pre_count_) % kImpactRingSize;
 
-    float peakG = 0.0f;
-    float peakJerk = 0.0f;
-    std::size_t peakSampleIdx = trigger_pre_count_;
+    const int64_t winStart = impact_ring_[startIdx].tsNs;
+    const int64_t winEnd = impact_ring_[(startIdx + totalCaptured - 1) % kImpactRingSize].tsNs;
+    const float windowMs =
+        (winEnd > winStart) ? static_cast<float>(winEnd - winStart) * 1.0e-6f : 2000.0f;
+    const float trigNormX =
+        (winEnd > winStart)
+            ? std::clamp(
+                  static_cast<float>(trigger_ts_ns_ - winStart) /
+                      static_cast<float>(winEnd - winStart),
+                  0.0f,
+                  1.0f
+              )
+            : 0.25f;
+    const float captureHz =
+        (winEnd > winStart)
+            ? static_cast<float>(totalCaptured - 1) / (static_cast<float>(winEnd - winStart) * 1.0e-9f)
+            : accel_rate_.sampleRateHz();
 
-    const float thresh = impact_threshold_g_.load(std::memory_order_relaxed);
-    const float durationCutoff = std::max(1.25f, thresh * 0.5f);
-
-    float prevG = impact_ring_[startIdx].gMag;
-    int64_t prevTs = impact_ring_[startIdx].tsNs;
-
-    // Resample captured window evenly into kImpactOutSize points for display & export.
+    // Resample evenly into kImpactOutSize points for display & export.
     for (std::size_t outIdx = 0; outIdx < kImpactOutSize; ++outIdx) {
         const float pos = (static_cast<float>(outIdx) * static_cast<float>(totalCaptured - 1)) /
                           static_cast<float>(kImpactOutSize - 1);
@@ -234,7 +318,16 @@ void SensorDsp::finalizeImpactCapture() noexcept {
         impact_wave_g_[outIdx] = g0 + frac * (g1 - g0);
     }
 
-    // Compute exact peak G and peak jerk (dG/dt) on raw samples.
+    float peakG = 0.0f;
+    float peakJerk = 0.0f;
+    std::size_t peakSampleIdx = trigger_pre_count_;
+
+    const float thresh = impact_threshold_g_.load(std::memory_order_relaxed);
+    const float durationCutoff = std::max(1.25f, thresh * 0.5f);
+
+    float prevG = impact_ring_[startIdx].gMag;
+    int64_t prevTs = impact_ring_[startIdx].tsNs;
+
     for (std::size_t i = 0; i < totalCaptured; ++i) {
         const ImpactSample& s = impact_ring_[(startIdx + i) % kImpactRingSize];
         if (s.gMag > peakG) {
@@ -243,7 +336,7 @@ void SensorDsp::finalizeImpactCapture() noexcept {
         }
         if (i > 0 && s.tsNs > prevTs) {
             const float dtSec = static_cast<float>(s.tsNs - prevTs) * 1.0e-9f;
-            if (dtSec >= 0.0005f) {
+            if (dtSec >= 0.00025f) {
                 const float jerk = std::fabs(s.gMag - prevG) / dtSec;
                 if (jerk > peakJerk) {
                     peakJerk = jerk;
@@ -254,46 +347,62 @@ void SensorDsp::finalizeImpactCapture() noexcept {
         prevTs = s.tsNs;
     }
 
-    // Measure impulse duration around peakSampleIdx where G >= durationCutoff.
     std::size_t left = peakSampleIdx;
     while (left > 0) {
-        const float g = impact_ring_[(startIdx + left - 1) % kImpactRingSize].gMag;
-        if (g < durationCutoff) break;
+        if (impact_ring_[(startIdx + left - 1) % kImpactRingSize].gMag < durationCutoff) break;
         --left;
     }
     std::size_t right = peakSampleIdx;
     while (right + 1 < totalCaptured) {
-        const float g = impact_ring_[(startIdx + right + 1) % kImpactRingSize].gMag;
-        if (g < durationCutoff) break;
+        if (impact_ring_[(startIdx + right + 1) % kImpactRingSize].gMag < durationCutoff) break;
         ++right;
     }
+
     const int64_t tStart = impact_ring_[(startIdx + left) % kImpactRingSize].tsNs;
     const int64_t tEnd = impact_ring_[(startIdx + right) % kImpactRingSize].tsNs;
     const float durationMs =
         (tEnd > tStart) ? static_cast<float>(tEnd - tStart) * 1.0e-6f : 0.0f;
 
-    const int64_t winStart = impact_ring_[startIdx].tsNs;
-    const int64_t winEnd = impact_ring_[(startIdx + totalCaptured - 1) % kImpactRingSize].tsNs;
-    const float windowMs =
-        (winEnd > winStart) ? static_cast<float>(winEnd - winStart) * 1.0e-6f : 2000.0f;
+    // Trapezoidal integration of excess acceleration (g - 1) across primary pulse -> Impulse (G*ms) & Delta-V (m/s).
+    double impulseGSec = 0.0;
+    for (std::size_t i = left; i < right; ++i) {
+        const ImpactSample& s0 = impact_ring_[(startIdx + i) % kImpactRingSize];
+        const ImpactSample& s1 = impact_ring_[(startIdx + i + 1) % kImpactRingSize];
+        if (s1.tsNs > s0.tsNs) {
+            const double dtSec = static_cast<double>(s1.tsNs - s0.tsNs) * 1.0e-9;
+            const double a0 = std::max(0.0, static_cast<double>(s0.gMag) - 1.0);
+            const double a1 = std::max(0.0, static_cast<double>(s1.gMag) - 1.0);
+            impulseGSec += 0.5 * (a0 + a1) * dtSec;
+        }
+    }
+    const float impulseGms = static_cast<float>(impulseGSec * 1000.0);
+    const float deltaVMps = static_cast<float>(impulseGSec * static_cast<double>(kGravity));
+
+    const float maxRangeG = accel_max_range_g_.load(std::memory_order_relaxed);
+    const bool saturated = (maxRangeG > 2.0f) && (peakG >= maxRangeG * 0.96f);
 
     impact_peak_g_.store(peakG, std::memory_order_relaxed);
     impact_duration_ms_.store(durationMs, std::memory_order_relaxed);
     impact_peak_jerk_.store(peakJerk, std::memory_order_relaxed);
     impact_window_ms_.store(windowMs, std::memory_order_relaxed);
+    impact_trigger_norm_x_.store(trigNormX, std::memory_order_relaxed);
+    impact_impulse_gms_.store(impulseGms, std::memory_order_relaxed);
+    impact_delta_v_mps_.store(deltaVMps, std::memory_order_relaxed);
+    impact_capture_hz_.store(captureHz, std::memory_order_relaxed);
+    impact_saturated_.store(saturated, std::memory_order_relaxed);
     impact_valid_samples_.store(static_cast<int32_t>(totalCaptured), std::memory_order_relaxed);
     impact_capture_seq_.fetch_add(1, std::memory_order_release);
 }
 
 void SensorDsp::onGyroSample(float x, float y, float z, int64_t timestampNs) noexcept {
-    updateRateEstimate(timestampNs, last_gyro_ts_, gyro_fs_);
+    gyro_rate_.pushTimestamp(timestampNs);
     gyro_x_.store(x, std::memory_order_relaxed);
     gyro_y_.store(y, std::memory_order_relaxed);
     gyro_z_.store(z, std::memory_order_relaxed);
 }
 
 void SensorDsp::onMagSample(float x, float y, float z, int64_t timestampNs) noexcept {
-    updateRateEstimate(timestampNs, last_mag_ts_, mag_fs_);
+    mag_rate_.pushTimestamp(timestampNs);
 
     if (mag_tare_request_.exchange(false, std::memory_order_acquire)) {
         mag_tare_x_.store(x, std::memory_order_relaxed);
@@ -312,10 +421,6 @@ void SensorDsp::onMagSample(float x, float y, float z, int64_t timestampNs) noex
     const float dz = tared ? (z - mag_tare_z_.load(std::memory_order_relaxed)) : z;
     const float deltaMag = std::sqrt(dx * dx + dy * dy + dz * dz);
 
-    // 1-pole high-pass filter to track AC ripple / flux fluctuations.
-    mag_ac_hp_ = 0.85f * (mag_ac_hp_ + deltaMag - mag_prev_delta_);
-    mag_prev_delta_ = deltaMag;
-
     mag_ring_[mag_write_idx_] = deltaMag;
     mag_write_idx_ = (mag_write_idx_ + 1) % kMagTraceSize;
     if (mag_count_ < kMagTraceSize) {
@@ -329,6 +434,7 @@ void SensorDsp::computeVibroFrame() noexcept {
             vibro_fft_size_.load(std::memory_order_relaxed),
             static_cast<WindowType>(vibro_window_.load(std::memory_order_relaxed))
         );
+        vibro_smooth_init_ = false;
     }
 
     const std::size_t n = vibro_fft_.fftSize();
@@ -340,7 +446,6 @@ void SensorDsp::computeVibroFrame() noexcept {
         vibro_ring_.copyLatest(vibro_fft_input_ + (n - copyCount), copyCount);
     }
 
-    // Populate waveform display buffer (most recent kVibroWaveSamples samples).
     const std::size_t waveCopy = std::min(kVibroWaveSamples, n);
     std::memset(vibro_wave_, 0, sizeof(vibro_wave_));
     std::memcpy(
@@ -349,23 +454,69 @@ void SensorDsp::computeVibroFrame() noexcept {
         waveCopy * sizeof(float)
     );
 
+    // Time-domain statistics: mean, RMS, Peak, Peak-to-Peak, Crest Factor, Excess Kurtosis.
+    const std::size_t statStart = n - copyCount;
+    double meanSum = 0.0;
+    float minVal = 0.0f;
+    float maxVal = 0.0f;
     float peakAbs = 0.0f;
-    for (std::size_t i = n - copyCount; i < n; ++i) {
-        const float a = std::fabs(vibro_fft_input_[i]);
-        if (a > peakAbs) peakAbs = a;
+    if (copyCount > 0) {
+        minVal = maxVal = vibro_fft_input_[statStart];
+        for (std::size_t i = statStart; i < n; ++i) {
+            const float v = vibro_fft_input_[i];
+            meanSum += static_cast<double>(v);
+            if (v < minVal) minVal = v;
+            if (v > maxVal) maxVal = v;
+            const float a = std::fabs(v);
+            if (a > peakAbs) peakAbs = a;
+        }
     }
+    const double mean = (copyCount > 0) ? (meanSum / static_cast<double>(copyCount)) : 0.0;
+    double m2 = 0.0;
+    double m4 = 0.0;
+    for (std::size_t i = statStart; i < n; ++i) {
+        const double d = static_cast<double>(vibro_fft_input_[i]) - mean;
+        const double d2 = d * d;
+        m2 += d2;
+        m4 += d2 * d2;
+    }
+    const double var = (copyCount > 1) ? (m2 / static_cast<double>(copyCount)) : 0.0;
+    const float rmsAcMps2 = static_cast<float>(std::sqrt(std::max(var, 0.0)));
+    const float crestFactor = (rmsAcMps2 > 1e-4f) ? (peakAbs / rmsAcMps2) : 0.0f;
+    const float excessKurtosis =
+        (copyCount > 3 && var > 1e-8)
+            ? static_cast<float>((m4 / static_cast<double>(copyCount)) / (var * var) - 3.0)
+            : 0.0f;
 
-    // Scale acceleration relative to 1 g (9.80665 m/s^2) for dBg readout
     const float rmsMps2 = vibro_fft_.computeMagnitudeSpectrum(
         vibro_fft_input_, vibro_mag_lin_, vibro_mag_db_, -100.0f
     );
     const std::size_t bins = vibro_fft_.numBins();
-    const float fs = std::max(accel_fs_.load(std::memory_order_relaxed), 10.0f);
+    const float fs = std::max(accel_rate_.sampleRateHz(), 10.0f);
 
-    // Search for rotational fundamental between 2 Hz and 45% Nyquist (e.g. 120 - 13,500 RPM)
+    // Optional exponential spectral averaging for revealing weak harmonics out of MEMS noise floor.
+    const int32_t smMode = vibro_smoothing_.load(std::memory_order_relaxed);
+    if (!vibro_smooth_init_ || smMode == 0) {
+        std::memcpy(vibro_display_db_, vibro_mag_db_, bins * sizeof(float));
+        vibro_smooth_init_ = true;
+    } else {
+        const float alpha = (smMode == 1) ? 0.30f : 0.10f;
+        for (std::size_t k = 0; k < bins; ++k) {
+            vibro_display_db_[k] = vibro_display_db_[k] * (1.0f - alpha) + vibro_mag_db_[k] * alpha;
+        }
+    }
+
+    // Search for rotational fundamental between 2 Hz and 45% Nyquist (with 10 dB SNR guard).
     const HarmonicAnalysis h = vibro_fft_.analyzeHarmonics(
-        vibro_mag_db_, fs, 2.0f, fs * 0.45f, -55.0f
+        vibro_display_db_, fs, 2.0f, fs * 0.45f, -55.0f, 10.0f
     );
+
+    // ISO 20816-3 band-limited RMS velocity (10 Hz .. min(1000 Hz, 0.45*Fs)).
+    const float velHighHz = std::min(1000.0f, fs * 0.45f);
+    const float rmsVelMmS =
+        (velHighHz > 11.0f)
+            ? vibro_fft_.computeBandRmsVelocityMmPerSec(vibro_mag_lin_, fs, 10.0f, velHighHz)
+            : 0.0f;
 
     vibro_telemetry_[0] = fs;
     vibro_telemetry_[1] = h.fundamentalHz;
@@ -383,21 +534,37 @@ void SensorDsp::computeVibroFrame() noexcept {
     vibro_telemetry_[13] = peakAbs / kGravity;
     vibro_telemetry_[14] = static_cast<float>(bins);
     vibro_telemetry_[15] = static_cast<float>(n);
+    vibro_telemetry_[16] = rmsVelMmS;
+    vibro_telemetry_[17] = static_cast<float>(classifyIso20816Zone(rmsVelMmS));
+    vibro_telemetry_[18] = crestFactor;
+    vibro_telemetry_[19] = excessKurtosis;
+    vibro_telemetry_[20] = (maxVal - minVal) / kGravity;  // Peak-to-peak g
+    vibro_telemetry_[21] = h.snrDb;
+    vibro_telemetry_[22] = h.thdPercent;
+    vibro_telemetry_[23] = static_cast<float>(detectMainsFlag(h.fundamentalHz));
 }
 
 void SensorDsp::updateMagTelemetry() noexcept {
+    if (mag_peak_reset_req_.exchange(false, std::memory_order_acquire)) {
+        mag_peak_delta_ut_ = 0.0f;
+    }
+
     const float x = mag_x_.load(std::memory_order_relaxed);
     const float y = mag_y_.load(std::memory_order_relaxed);
     const float z = mag_z_.load(std::memory_order_relaxed);
     const float rawMag = std::sqrt(x * x + y * y + z * z);
+    const float horiz = std::sqrt(x * x + y * y);
+    const float inclinationDeg = std::atan2(z, std::max(horiz, 1e-6f)) * kRadToDeg;
 
     const bool tared = mag_tare_active_.load(std::memory_order_relaxed);
     const float dx = tared ? (x - mag_tare_x_.load(std::memory_order_relaxed)) : x;
     const float dy = tared ? (y - mag_tare_y_.load(std::memory_order_relaxed)) : y;
     const float dz = tared ? (z - mag_tare_z_.load(std::memory_order_relaxed)) : z;
     const float deltaMag = std::sqrt(dx * dx + dy * dy + dz * dz);
+    if (deltaMag > mag_peak_delta_ut_) {
+        mag_peak_delta_ut_ = deltaMag;
+    }
 
-    // Flatten rolling ring in chronological order & compute AC variance (std dev).
     double sum = 0.0;
     double sumSq = 0.0;
     const std::size_t count = mag_count_;
@@ -417,7 +584,31 @@ void SensorDsp::updateMagTelemetry() noexcept {
                            : 0.0;
     const float acStd = static_cast<float>(std::sqrt(var));
 
-    mag_telemetry_[0] = mag_fs_.load(std::memory_order_relaxed);
+    // Real 256-pt FFT on DC-removed magnetic flux trace.
+    std::memset(mag_fft_input_, 0, sizeof(mag_fft_input_));
+    if (count >= 16) {
+        for (std::size_t i = kMagTraceSize - count; i < kMagTraceSize; ++i) {
+            mag_fft_input_[i] = mag_trace_[i] - static_cast<float>(mean);
+        }
+    }
+    mag_fft_.computeMagnitudeSpectrum(mag_fft_input_, mag_fft_lin_, mag_fft_db_, -80.0f);
+
+    const float magFs = mag_rate_.sampleRateHz();
+    float peakAcHz = 0.0f;
+    float peakAcDb = -80.0f;
+    float acSnrDb = 0.0f;
+    if (count >= 32 && magFs > 5.0f) {
+        const float floorDb = mag_fft_.estimateNoiseFloorDb(mag_fft_db_, magFs, 1.0f, magFs * 0.48f);
+        if (mag_fft_.findPeakParabolic(mag_fft_db_, magFs, 1.0f, magFs * 0.48f, peakAcHz, peakAcDb)) {
+            acSnrDb = std::max(0.0f, peakAcDb - floorDb);
+            if (acSnrDb < 6.0f) peakAcHz = 0.0f;
+        }
+    }
+
+    // Check whether 50 Hz mains is directly resolvable (> 105 Hz sample rate).
+    const float resolveStatus = (magFs >= 125.0f) ? 2.0f : (magFs >= 102.0f ? 1.0f : 0.0f);
+
+    mag_telemetry_[0] = magFs;
     mag_telemetry_[1] = x;
     mag_telemetry_[2] = y;
     mag_telemetry_[3] = z;
@@ -425,14 +616,18 @@ void SensorDsp::updateMagTelemetry() noexcept {
     mag_telemetry_[5] = deltaMag;
     mag_telemetry_[6] = acStd;
     mag_telemetry_[7] = tared ? 1.0f : 0.0f;
-    mag_telemetry_[8] = gyro_fs_.load(std::memory_order_relaxed);
+    mag_telemetry_[8] = gyro_rate_.sampleRateHz();
     mag_telemetry_[9] = gyro_x_.load(std::memory_order_relaxed);
     mag_telemetry_[10] = gyro_y_.load(std::memory_order_relaxed);
     mag_telemetry_[11] = gyro_z_.load(std::memory_order_relaxed);
+    mag_telemetry_[12] = mag_peak_delta_ut_;
+    mag_telemetry_[13] = inclinationDeg;
+    mag_telemetry_[14] = peakAcHz;
+    mag_telemetry_[15] = (acSnrDb >= 6.0f) ? (resolveStatus + 10.0f) : resolveStatus;
 }
 
 void SensorDsp::updateImpactTelemetry() noexcept {
-    impact_telemetry_[0] = accel_fs_.load(std::memory_order_relaxed);
+    impact_telemetry_[0] = accel_rate_.sampleRateHz();
     impact_telemetry_[1] = static_cast<float>(trigger_state_.load(std::memory_order_relaxed));
     impact_telemetry_[2] = impact_live_g_.load(std::memory_order_relaxed);
     impact_telemetry_[3] = impact_threshold_g_.load(std::memory_order_relaxed);
@@ -443,7 +638,11 @@ void SensorDsp::updateImpactTelemetry() noexcept {
     impact_telemetry_[8] = static_cast<float>(impact_capture_seq_.load(std::memory_order_acquire));
     impact_telemetry_[9] = static_cast<float>(impact_valid_samples_.load(std::memory_order_relaxed));
     impact_telemetry_[10] = impact_auto_rearm_.load(std::memory_order_relaxed) ? 1.0f : 0.0f;
-    impact_telemetry_[11] = 0.0f;
+    impact_telemetry_[11] = impact_trigger_norm_x_.load(std::memory_order_relaxed);
+    impact_telemetry_[12] = impact_impulse_gms_.load(std::memory_order_relaxed);
+    impact_telemetry_[13] = impact_delta_v_mps_.load(std::memory_order_relaxed);
+    impact_telemetry_[14] = impact_capture_hz_.load(std::memory_order_relaxed);
+    impact_telemetry_[15] = impact_saturated_.load(std::memory_order_relaxed) ? 1.0f : 0.0f;
 }
 
 }  // namespace vibrascope

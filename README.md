@@ -12,7 +12,7 @@ Created by **Dadireddy Gnaneshwar Reddy (GD)** ([@dadireddygnaneshwar](https://g
 
 Turns an Android device's accelerometer, gyroscope, magnetometer, and microphone into a real-time mechanical and acoustic diagnostics lab with **zero network permissions**, **zero third-party charting/DSP bloat**, and **zero heap allocations inside real-time audio, sensor, and Canvas draw loops**.
 
-> **Downloads:** Installable signed APKs (`VibraScope-v1.0.0-release.apk`, ~1.9 MB) and `SHA256SUMS.txt` are available on the [Releases page](https://github.com/dadireddygnaneshwar/GDMMM/releases/tag/v1.0.0).
+> **Downloads:** Installable signed APKs (`VibraScope-v1.1.0-release.apk`, ~1.9 MB) and `SHA256SUMS.txt` are available on the [Releases page](https://github.com/dadireddygnaneshwar/GDMMM/releases/latest).
 
 ---
 

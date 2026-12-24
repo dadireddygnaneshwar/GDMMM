@@ -47,6 +47,30 @@ float biquadMagSq(const Biquad& b, double omega) noexcept {
     return static_cast<float>(num / den);
 }
 
+Biquad makeDoublePoleHp(double k, double f) noexcept {
+    const double w = kTwoPi * f;
+    const double a0 = k * k + 2.0 * k * w + w * w;
+    Biquad b;
+    b.b0 = static_cast<float>((k * k) / a0);
+    b.b1 = static_cast<float>((-2.0 * k * k) / a0);
+    b.b2 = b.b0;
+    b.a1 = static_cast<float>((2.0 * w * w - 2.0 * k * k) / a0);
+    b.a2 = static_cast<float>((k * k - 2.0 * k * w + w * w) / a0);
+    return b;
+}
+
+Biquad makeDoublePoleLp(double k, double f) noexcept {
+    const double w = kTwoPi * f;
+    const double a0 = k * k + 2.0 * k * w + w * w;
+    Biquad b;
+    b.b0 = static_cast<float>((k * k) / a0);
+    b.b1 = static_cast<float>((2.0 * k * k) / a0);
+    b.b2 = b.b0;
+    b.a1 = static_cast<float>((2.0 * w * w - 2.0 * k * k) / a0);
+    b.a2 = static_cast<float>((k * k - 2.0 * k * w + w * w) / a0);
+    return b;
+}
+
 }  // namespace
 
 // ---------- Biquad ----------
@@ -120,38 +144,8 @@ Biquad Biquad::makeBandPass(float sampleRate, float centerHz, float q) noexcept 
 
 void AWeightingFilter::configure(float sampleRate) noexcept {
     sample_rate_ = std::max(sampleRate, 8000.0f);
-    // Analog IEC 61672 poles/zeros:
-    // H(s) = K * s^4 / ((s+w1)^2 (s+w2) (s+w3) (s+w4)^2)
-    // Implemented as 3 cascaded 2nd-order sections via bilinear transform:
-    // Stage 0: high-pass at f1 = 20.598997 Hz (double pole)
-    // Stage 1: high-pass at f2 = 107.65265 Hz & f3 = 737.86223 Hz (single poles)
-    // Stage 2: low-pass at f4 = 12194.217 Hz (double pole)
     const double fs = static_cast<double>(sample_rate_);
     const double k = 2.0 * fs;
-
-    auto makeDoublePoleHp = [k](double f) noexcept -> Biquad {
-        const double w = kTwoPi * f;
-        const double a0 = k * k + 2.0 * k * w + w * w;
-        Biquad b;
-        b.b0 = static_cast<float>((k * k) / a0);
-        b.b1 = static_cast<float>((-2.0 * k * k) / a0);
-        b.b2 = b.b0;
-        b.a1 = static_cast<float>((2.0 * w * w - 2.0 * k * k) / a0);
-        b.a2 = static_cast<float>((k * k - 2.0 * k * w + w * w) / a0);
-        return b;
-    };
-
-    auto makeDoublePoleLp = [k](double f) noexcept -> Biquad {
-        const double w = kTwoPi * f;
-        const double a0 = k * k + 2.0 * k * w + w * w;
-        Biquad b;
-        b.b0 = static_cast<float>((k * k) / a0);
-        b.b1 = static_cast<float>((2.0 * k * k) / a0);
-        b.b2 = b.b0;
-        b.a1 = static_cast<float>((2.0 * w * w - 2.0 * k * k) / a0);
-        b.a2 = static_cast<float>((k * k - 2.0 * k * w + w * w) / a0);
-        return b;
-    };
 
     const double w2 = kTwoPi * 107.65265;
     const double w3 = kTwoPi * 737.86223;
@@ -163,9 +157,9 @@ void AWeightingFilter::configure(float sampleRate) noexcept {
     mid.a1 = static_cast<float>((2.0 * (w2 * w3 - k * k)) / a0Mid);
     mid.a2 = static_cast<float>(((k - w2) * (k - w3)) / a0Mid);
 
-    stages_[0] = makeDoublePoleHp(20.598997);
+    stages_[0] = makeDoublePoleHp(k, 20.598997);
     stages_[1] = mid;
-    stages_[2] = makeDoublePoleLp(12194.217);
+    stages_[2] = makeDoublePoleLp(k, 12194.217);
 
     // Normalize exact 0 dB gain at 1 kHz.
     const double w1k = kTwoPi * 1000.0 / fs;
@@ -198,6 +192,42 @@ float AWeightingFilter::magnitudeResponseDb(float freqHz) const noexcept {
     const float g2 = biquadMagSq(stages_[0], omega) *
                      biquadMagSq(stages_[1], omega) *
                      biquadMagSq(stages_[2], omega);
+    return 10.0f * std::log10(std::max(g2, 1e-18f));
+}
+
+// ---------- CWeightingFilter ----------
+
+void CWeightingFilter::configure(float sampleRate) noexcept {
+    sample_rate_ = std::max(sampleRate, 8000.0f);
+    const double fs = static_cast<double>(sample_rate_);
+    const double k = 2.0 * fs;
+
+    // IEC 61672 C-weighting: Hc(s) = K * s^2 / ((s + w1)^2 * (s + w4)^2)
+    stages_[0] = makeDoublePoleHp(k, 20.598997);
+    stages_[1] = makeDoublePoleLp(k, 12194.217);
+
+    const double w1k = kTwoPi * 1000.0 / fs;
+    const float g2 = biquadMagSq(stages_[0], w1k) * biquadMagSq(stages_[1], w1k);
+    const float norm = 1.0f / std::sqrt(std::max(g2, 1e-20f));
+    stages_[1].b0 *= norm;
+    stages_[1].b1 *= norm;
+    stages_[1].b2 *= norm;
+    reset();
+}
+
+void CWeightingFilter::reset() noexcept {
+    stages_[0].reset();
+    stages_[1].reset();
+}
+
+float CWeightingFilter::process(float x) noexcept {
+    return stages_[1].process(stages_[0].process(x));
+}
+
+float CWeightingFilter::magnitudeResponseDb(float freqHz) const noexcept {
+    const double f = std::clamp<double>(freqHz, 1.0, sample_rate_ * 0.499);
+    const double omega = kTwoPi * f / static_cast<double>(sample_rate_);
+    const float g2 = biquadMagSq(stages_[0], omega) * biquadMagSq(stages_[1], omega);
     return 10.0f * std::log10(std::max(g2, 1e-18f));
 }
 
@@ -244,6 +274,7 @@ void FftEngine::buildTwiddleLut() noexcept {
 void FftEngine::buildWindowLut() noexcept {
     const double denom = static_cast<double>(size_ - 1);
     double sum = 0.0;
+    double sumSq = 0.0;
     for (std::size_t n = 0; n < size_; ++n) {
         const double p = static_cast<double>(n) / denom;
         double w = 1.0;
@@ -252,14 +283,12 @@ void FftEngine::buildWindowLut() noexcept {
                 w = 0.5 - 0.5 * std::cos(kTwoPi * p);
                 break;
             case WindowType::BlackmanHarris:
-                // 4-term Blackman-Harris (-92 dB sidelobes)
                 w = 0.35875
                     - 0.48829 * std::cos(kTwoPi * p)
                     + 0.14128 * std::cos(2.0 * kTwoPi * p)
                     - 0.01168 * std::cos(3.0 * kTwoPi * p);
                 break;
             case WindowType::FlatTop:
-                // ISO 18431-1 / Heinzel 5-term Flat-Top (amplitude accuracy < 0.02 dB)
                 w = 0.21557895
                     - 0.41663158 * std::cos(kTwoPi * p)
                     + 0.277263158 * std::cos(2.0 * kTwoPi * p)
@@ -269,12 +298,15 @@ void FftEngine::buildWindowLut() noexcept {
         }
         window_lut_[n] = static_cast<float>(w);
         sum += w;
+        sumSq += w * w;
     }
-    coherent_gain_ = static_cast<float>(std::max(sum / static_cast<double>(size_), 1e-6));
+    const double nD = static_cast<double>(size_);
+    coherent_gain_ = static_cast<float>(std::max(sum / nD, 1e-6));
+    // Exact Equivalent Noise Bandwidth (ENBW) in bins: N * sum(w^2) / sum(w)^2
+    enbw_ = static_cast<float>(std::max((nD * sumSq) / std::max(sum * sum, 1e-12), 1.0));
 }
 
 void FftEngine::executeInPlace(float* real, float* imag) const noexcept {
-    // Bit-reversal permutation
     for (std::size_t i = 0; i < size_; ++i) {
         const std::size_t j = bit_rev_[i];
         if (i < j) {
@@ -283,7 +315,6 @@ void FftEngine::executeInPlace(float* real, float* imag) const noexcept {
         }
     }
 
-    // Iterative Cooley-Tukey butterflies
     for (std::size_t stageLen = 2; stageLen <= size_; stageLen <<= 1) {
         const std::size_t halfLen = stageLen >> 1;
         const std::size_t twiddleStep = size_ / stageLen;
@@ -385,12 +416,9 @@ bool FftEngine::findPeakParabolic(
         }
     }
 
-    // Parabolic (quadratic) interpolation on log-magnitude spectrum (dB).
     float delta = 0.0f;
     float interpPeakDb = bestVal;
     if (window_type_ == WindowType::FlatTop && peakIdx >= 2 && peakIdx + 2 < bins) {
-        // Flat-Top has an intentionally wide, flat 3-bin crest for amplitude accuracy.
-        // Fit a symmetric 5-point parabola (x in {-2,-1,0,1,2}) for robust sub-bin frequency.
         const float y0 = magDb[peakIdx - 2];
         const float y1 = magDb[peakIdx - 1];
         const float y2 = magDb[peakIdx];
@@ -418,6 +446,42 @@ bool FftEngine::findPeakParabolic(
     return true;
 }
 
+float FftEngine::estimateNoiseFloorDb(
+    const float* magDb,
+    float sampleRate,
+    float minHz,
+    float maxHz
+) const noexcept {
+    if (magDb == nullptr || sampleRate <= 0.0f) {
+        return -120.0f;
+    }
+    const std::size_t bins = numBins();
+    const float binWidth = sampleRate / static_cast<float>(size_);
+    const std::size_t minBin = std::max<std::size_t>(
+        1, static_cast<std::size_t>(std::ceil(minHz / binWidth))
+    );
+    const std::size_t maxBin = std::min<std::size_t>(
+        bins - 1, static_cast<std::size_t>(std::floor(maxHz / binWidth))
+    );
+    if (minBin >= maxBin) {
+        return -120.0f;
+    }
+
+    constexpr std::size_t kMaxSamples = 128;
+    float samples[kMaxSamples]{};
+    const std::size_t span = maxBin - minBin + 1;
+    const std::size_t stride = std::max<std::size_t>(1, span / kMaxSamples);
+    std::size_t count = 0;
+    for (std::size_t k = minBin; k <= maxBin && count < kMaxSamples; k += stride) {
+        samples[count++] = magDb[k];
+    }
+    if (count == 0) {
+        return -120.0f;
+    }
+    std::sort(samples, samples + count);
+    return samples[count / 2];
+}
+
 float FftEngine::interpolatePeakDbNear(const float* magDb, float targetBin, int radius) const noexcept {
     const int bins = static_cast<int>(numBins());
     const int center = static_cast<int>(std::lround(targetBin));
@@ -433,6 +497,9 @@ float FftEngine::interpolatePeakDbNear(const float* magDb, float targetBin, int 
             best = magDb[k];
             bestIdx = k;
         }
+    }
+    if (window_type_ == WindowType::FlatTop) {
+        return best;
     }
     const float alpha = magDb[bestIdx - 1];
     const float beta = magDb[bestIdx];
@@ -450,15 +517,19 @@ HarmonicAnalysis FftEngine::analyzeHarmonics(
     float sampleRate,
     float minHz,
     float maxHz,
-    float minPeakDb
+    float minPeakDb,
+    float minSnrDb
 ) const noexcept {
     HarmonicAnalysis result;
+    result.noiseFloorDb = estimateNoiseFloorDb(magDb, sampleRate, minHz, maxHz);
+
     float f0 = 0.0f;
     float f0Db = -120.0f;
     if (!findPeakParabolic(magDb, sampleRate, minHz, maxHz, f0, f0Db)) {
         return result;
     }
-    if (f0Db < minPeakDb || f0 <= 0.0f) {
+    result.snrDb = f0Db - result.noiseFloorDb;
+    if (f0Db < minPeakDb || result.snrDb < minSnrDb || f0 <= 0.0f) {
         return result;
     }
 
@@ -468,6 +539,7 @@ HarmonicAnalysis FftEngine::analyzeHarmonics(
     const float binWidth = sampleRate / static_cast<float>(size_);
     const float nyquist = sampleRate * 0.495f;
 
+    double harmPowerSum = 0.0;
     const auto measure = [&](int multiple, float& outHz, float& outRelDb) {
         const float targetHz = f0 * static_cast<float>(multiple);
         outHz = targetHz;
@@ -476,17 +548,30 @@ HarmonicAnalysis FftEngine::analyzeHarmonics(
             return;
         }
         const float peakDb = interpolatePeakDbNear(magDb, targetHz / binWidth, 3);
-        outRelDb = peakDb - f0Db;
+        const float relDb = peakDb - f0Db;
+        outRelDb = relDb;
+        // Only accumulate real harmonics rising meaningfully above noise floor.
+        if ((peakDb - result.noiseFloorDb) >= 6.0f) {
+            harmPowerSum += std::pow(10.0, static_cast<double>(relDb) / 10.0);
+        }
     };
 
     measure(2, result.harmonic2Hz, result.harmonic2RelDb);
     measure(3, result.harmonic3Hz, result.harmonic3RelDb);
     measure(4, result.harmonic4Hz, result.harmonic4RelDb);
 
-    // Simple mechanical fault signature heuristic:
-    // - Strong 3x or 4x harmonic (> -18 dBc): looseness / bearing / gear harmonics
-    // - Strong 2x harmonic (> -12 dBc): shaft misalignment
-    // - Dominant 1x peak (> -40 dB): rotational unbalance
+    // Include 5th harmonic in THD% without altering struct slots.
+    const float h5Hz = f0 * 5.0f;
+    if (h5Hz < nyquist) {
+        const float h5Db = interpolatePeakDbNear(magDb, h5Hz / binWidth, 3);
+        if ((h5Db - result.noiseFloorDb) >= 6.0f) {
+            harmPowerSum += std::pow(10.0, static_cast<double>(h5Db - f0Db) / 10.0);
+        }
+    }
+
+    result.thdPercent = static_cast<float>(std::sqrt(harmPowerSum) * 100.0);
+
+    // Fault signature heuristic (only evaluated when fundamental SNR >= minSnrDb):
     if (result.harmonic3RelDb > -18.0f || result.harmonic4RelDb > -18.0f) {
         result.diagnosticFlag = 3;
     } else if (result.harmonic2RelDb > -12.0f) {
@@ -497,6 +582,41 @@ HarmonicAnalysis FftEngine::analyzeHarmonics(
         result.diagnosticFlag = 0;
     }
     return result;
+}
+
+float FftEngine::computeBandRmsVelocityMmPerSec(
+    const float* magLinearMps2,
+    float sampleRate,
+    float minHz,
+    float maxHz
+) const noexcept {
+    if (magLinearMps2 == nullptr || sampleRate <= 0.0f) {
+        return 0.0f;
+    }
+    const std::size_t bins = numBins();
+    const float binWidth = sampleRate / static_cast<float>(size_);
+    const std::size_t kStart = std::max<std::size_t>(
+        1, static_cast<std::size_t>(std::ceil(std::max(minHz, 1.0f) / binWidth))
+    );
+    const std::size_t kEnd = std::min<std::size_t>(
+        bins - 1, static_cast<std::size_t>(std::floor(maxHz / binWidth))
+    );
+    if (kStart > kEnd) {
+        return 0.0f;
+    }
+
+    // Parseval frequency-domain integration:
+    // For single-sided peak acceleration magnitude A_k (m/s^2),
+    // V_k_peak (mm/s) = A_k * 1000 / (2 * pi * f_k).
+    // RMS^2 = 0.5 * sum(V_k_peak^2) / ENBW.
+    double powerSum = 0.0;
+    for (std::size_t k = kStart; k <= kEnd; ++k) {
+        const float freq = static_cast<float>(k) * binWidth;
+        const double vPeakMmS = static_cast<double>(magLinearMps2[k]) * 1000.0 / (kTwoPi * freq);
+        powerSum += vPeakMmS * vPeakMmS;
+    }
+    const double rmsSq = (0.5 * powerSum) / static_cast<double>(enbw_);
+    return static_cast<float>(std::sqrt(std::max(rmsSq, 0.0)));
 }
 
 }  // namespace vibrascope

@@ -77,17 +77,24 @@ object DataExporter {
         durationMs: Float,
         peakJerkGPerSec: Float,
         thresholdG: Float,
-        waveG: FloatArray
+        waveG: FloatArray,
+        triggerNormX: Float = 0.25f,
+        impulseGms: Float = 0f,
+        deltaVMps: Float = 0f,
+        saturated: Boolean = false
     ): String {
         val n = waveG.size
-        val sb = StringBuilder(n * 22 + 180)
+        val sb = StringBuilder(n * 22 + 240)
         sb.append("# VibraScope Impact Capture\n")
         sb.append("# PeakG: ").append(fmt(peakG, 3)).append('\n')
         sb.append("# DurationMs: ").append(fmt(durationMs, 2)).append('\n')
         sb.append("# PeakJerkGPerSec: ").append(fmt(peakJerkGPerSec, 2)).append('\n')
+        sb.append("# ImpulseGms: ").append(fmt(impulseGms, 2)).append('\n')
+        sb.append("# DeltaVMps: ").append(fmt(deltaVMps, 3)).append('\n')
+        sb.append("# Saturated: ").append(saturated).append('\n')
         sb.append("# ThresholdG: ").append(fmt(thresholdG, 2)).append('\n')
         sb.append("sample,time_ms,acceleration_g\n")
-        val preMs = windowMs * 0.25f  // 500 ms pre / 2000 ms total
+        val preMs = windowMs * triggerNormX.coerceIn(0f, 1f)
         for (i in 0 until n) {
             val tMs = if (n > 1) (i.toFloat() * windowMs / (n - 1)) - preMs else 0f
             sb.append(i)
@@ -107,11 +114,15 @@ object DataExporter {
         peakJerkGPerSec: Float,
         thresholdG: Float,
         waveG: FloatArray,
-        history: List<ImpactRecord>
+        history: List<ImpactRecord>,
+        triggerNormX: Float = 0.25f,
+        impulseGms: Float = 0f,
+        deltaVMps: Float = 0f,
+        saturated: Boolean = false
     ): String {
         val n = waveG.size
-        val preMs = windowMs * 0.25f
-        val sb = StringBuilder(n * 28 + 384)
+        val preMs = windowMs * triggerNormX.coerceIn(0f, 1f)
+        val sb = StringBuilder(n * 28 + 460)
         sb.append("{\n")
         sb.append("  \"app\": \"VibraScope\",\n")
         sb.append("  \"instrument\": \"impact_trigger\",\n")
@@ -119,13 +130,19 @@ object DataExporter {
         sb.append("  \"peakG\": ").append(fmt(peakG, 4)).append(",\n")
         sb.append("  \"durationMs\": ").append(fmt(durationMs, 2)).append(",\n")
         sb.append("  \"peakJerkGPerSec\": ").append(fmt(peakJerkGPerSec, 2)).append(",\n")
+        sb.append("  \"impulseGms\": ").append(fmt(impulseGms, 2)).append(",\n")
+        sb.append("  \"deltaVMps\": ").append(fmt(deltaVMps, 3)).append(",\n")
+        sb.append("  \"saturated\": ").append(saturated).append(",\n")
         sb.append("  \"thresholdG\": ").append(fmt(thresholdG, 2)).append(",\n")
         sb.append("  \"history\": [\n")
         history.forEachIndexed { idx, rec ->
             sb.append("    {\"id\": ").append(rec.index)
                 .append(", \"peakG\": ").append(fmt(rec.peakG, 3))
                 .append(", \"durationMs\": ").append(fmt(rec.durationMs, 2))
-                .append(", \"jerk\": ").append(fmt(rec.peakJerkGPerSec, 1)).append('}')
+                .append(", \"jerk\": ").append(fmt(rec.peakJerkGPerSec, 1))
+                .append(", \"impulseGms\": ").append(fmt(rec.impulseGms, 2))
+                .append(", \"deltaVMps\": ").append(fmt(rec.deltaVMps, 3))
+                .append(", \"saturated\": ").append(rec.saturated).append('}')
             if (idx + 1 < history.size) sb.append(',')
             sb.append('\n')
         }

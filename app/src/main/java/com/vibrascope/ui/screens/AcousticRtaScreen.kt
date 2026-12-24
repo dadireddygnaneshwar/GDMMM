@@ -33,9 +33,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.vibrascope.data.AudioConfig
 import com.vibrascope.data.GeneratorMode
+import com.vibrascope.data.MusicalNoteHelper
 import com.vibrascope.data.PeakHoldMode
+import com.vibrascope.data.SmoothingMode
+import com.vibrascope.data.WeightingMode
+import com.vibrascope.data.WindowKind
 import com.vibrascope.ui.components.CompactChip
 import com.vibrascope.ui.components.MetricCell
+import com.vibrascope.ui.components.OscilloscopeCanvas
 import com.vibrascope.ui.components.SpectrumCanvas
 import com.vibrascope.ui.components.WaterfallCanvas
 import com.vibrascope.ui.components.WaterfallSurfaceState
@@ -45,24 +50,34 @@ import java.util.Locale
 import kotlin.math.exp
 import kotlin.math.ln
 
+private val AUDIO_FFT_SIZES = intArrayOf(1024, 2048, 4096, 8192)
+private val TONE_PRESETS_HZ = floatArrayOf(100f, 440f, 1000f, 10000f)
+
 @Composable
 fun AcousticRtaScreen(
     config: AudioConfig,
     magDb: FloatArray,
     peakHoldDb: FloatArray,
     octaveDb: FloatArray,
+    waveSamples: FloatArray,
     telemetry: FloatArray,
     waterfallState: WaterfallSurfaceState,
     frameTick: Long,
     onRequestMicPermission: () -> Unit,
-    onToggleAWeighting: (Boolean) -> Unit,
+    onSelectWeighting: (WeightingMode) -> Unit,
+    onSelectFftSize: (Int) -> Unit,
+    onSelectWindow: (WindowKind) -> Unit,
+    onSelectSmoothing: (SmoothingMode) -> Unit,
     onSelectPeakHold: (PeakHoldMode) -> Unit,
     onResetPeakHold: () -> Unit,
+    onResetLeq: () -> Unit,
     onToggleOctaveBars: (Boolean) -> Unit,
     onToggleWaterfall: (Boolean) -> Unit,
+    onToggleScope: (Boolean) -> Unit,
     onSetSplOffset: (Float) -> Unit,
     onSetGenMode: (GeneratorMode) -> Unit,
     onSetGenFreq: (Float) -> Unit,
+    onSetGenSweepRange: (Float, Float, Float) -> Unit,
     onSetGenGain: (Float) -> Unit
 ) {
     var crosshairX by remember { mutableStateOf<Float?>(null) }
@@ -75,6 +90,14 @@ fun AcousticRtaScreen(
     val peakFreqHz = telemetry[5]
     val binCount = telemetry[7].toInt().coerceIn(2, magDb.size)
     val fftSize = telemetry[8].toInt().coerceAtLeast(256)
+    val dbaFast = telemetry[12]
+    val dbcFast = telemetry[13]
+    val dbzFast = telemetry[14]
+    val slowSpl = telemetry[15]
+    val leqSpl = telemetry[16]
+    val crestDb = telemetry[17]
+    val thdPct = telemetry[18]
+    val pitchText = MusicalNoteHelper.formatPitch(peakFreqHz)
 
     val minHz = 20f
     val maxHz = 20000f
@@ -82,7 +105,15 @@ fun AcousticRtaScreen(
         val freq = exp(ln(minHz) + norm * (ln(maxHz) - ln(minHz)))
         val binWidth = sr / fftSize
         val k = (freq / binWidth).toInt().coerceIn(0, binCount - 1)
-        String.format(Locale.US, "CURSOR  %.1f Hz  %.1f dBFS  (%.1f dB SPL)", freq, magDb[k], magDb[k] + config.splOffsetDb)
+        String.format(
+            Locale.US,
+            "CURSOR  %.1f Hz (%s)  %.1f dBFS  (%.1f %s)",
+            freq,
+            MusicalNoteHelper.formatPitch(freq),
+            magDb[k],
+            magDb[k] + config.splOffsetDb,
+            config.weightingMode.unit
+        )
     }
 
     val splColor = when {
@@ -102,7 +133,7 @@ fun AcousticRtaScreen(
                     .fillMaxWidth()
                     .background(VsColors.AmberDim, RoundedCornerShape(6.dp))
                     .border(1.dp, VsColors.Amber, RoundedCornerShape(6.dp))
-                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                    .padding(horizontal = 10.dp, vertical = 7.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
@@ -113,64 +144,59 @@ fun AcousticRtaScreen(
                     fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.weight(1f)
                 )
-                CompactChip(label = "GRANT", selected = true, accent = VsColors.Amber, onClick = onRequestMicPermission)
+                CompactChip("GRANT", true, VsColors.Amber, onClick = onRequestMicPermission)
             }
-            Spacer(modifier = Modifier.height(6.dp))
+            Spacer(modifier = Modifier.height(5.dp))
         }
 
-        // SPL Meter & Readouts
+        // SPL Meter: Fast, Slow, Leq + A/C/Z weighting
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(VsColors.PanelSlate, RoundedCornerShape(8.dp))
                 .border(1.dp, VsColors.BorderHairline, RoundedCornerShape(8.dp))
-                .padding(horizontal = 12.dp, vertical = 8.dp),
+                .padding(horizontal = 12.dp, vertical = 7.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Column {
-                Text(if (config.aWeighting) "SOUND PRESSURE (dBA)" else "SOUND PRESSURE (dBZ)", style = VsText.Label)
+                Text("SOUND PRESSURE (${config.weightingMode.unit} FAST)", style = VsText.Label)
                 Row(verticalAlignment = Alignment.Bottom) {
                     Text(
                         text = String.format(Locale.US, "%.1f", splDb),
-                        style = VsText.ReadoutLarge.copy(color = splColor, fontSize = 32.sp)
+                        style = VsText.ReadoutLarge.copy(color = splColor, fontSize = 30.sp)
                     )
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("dB SPL", style = VsText.Chip.copy(color = VsColors.TextSecondary), modifier = Modifier.padding(bottom = 4.dp))
+                    Text(config.weightingMode.unit, style = VsText.Chip.copy(color = VsColors.TextSecondary), modifier = Modifier.padding(bottom = 3.dp))
                 }
-            }
-            Column(horizontalAlignment = Alignment.End) {
-                Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                    CompactChip(
-                        label = if (config.aWeighting) "A-WT" else "Z-WT",
-                        selected = config.aWeighting,
-                        accent = VsColors.Cyan,
-                        onClick = { onToggleAWeighting(!config.aWeighting) }
-                    )
-                    CompactChip(
-                        label = "CAL",
-                        selected = false,
-                        accent = VsColors.Amber,
-                        onClick = { showCalDialog = true }
-                    )
-                }
-                Spacer(modifier = Modifier.height(4.dp))
                 Text(
-                    text = String.format(Locale.US, "%.1f dBFS · Off %+.0f", dbfs, config.splOffsetDb),
-                    style = VsText.Chip.copy(color = VsColors.TextMuted, fontSize = 10.sp)
+                    text = String.format(Locale.US, "SLOW %.1f · Leq %.1f · A %.0f  C %.0f  Z %.0f", slowSpl, leqSpl, dbaFast, dbcFast, dbzFast),
+                    style = VsText.Chip.copy(color = VsColors.TextMuted, fontSize = 9.5.sp)
                 )
             }
+            Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    WeightingMode.entries.forEach { wm ->
+                        CompactChip(wm.unit.takeLast(1), config.weightingMode == wm, VsColors.Cyan) { onSelectWeighting(wm) }
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    CompactChip("CAL", false, VsColors.Amber) { showCalDialog = true }
+                    CompactChip("RST Leq", false, VsColors.TextSecondary, onClick = onResetLeq)
+                }
+            }
         }
 
-        Spacer(modifier = Modifier.height(6.dp))
+        Spacer(modifier = Modifier.height(5.dp))
 
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            MetricCell("PEAK FREQ", String.format(Locale.US, "%.1f", peakFreqHz), "Hz", VsColors.Cyan, Modifier.weight(1f))
-            MetricCell("FFT", "$fftSize", "pts", VsColors.TextPrimary, Modifier.weight(0.8f))
-            MetricCell("RATE", String.format(Locale.US, "%.1f", sr / 1000f), "kHz", VsColors.TextSecondary, Modifier.weight(0.9f))
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+            MetricCell("PEAK", if (peakFreqHz > 0f) String.format(Locale.US, "%.1f", peakFreqHz) else "---", "Hz", VsColors.Cyan, Modifier.weight(1.05f))
+            MetricCell("NOTE", pitchText, "", VsColors.Amber, Modifier.weight(1.0f))
+            MetricCell("THD", String.format(Locale.US, "%.1f", thdPct), "%", VsColors.TextPrimary, Modifier.weight(0.75f))
+            MetricCell("CREST", String.format(Locale.US, "%.1f", crestDb), "dB", VsColors.TextSecondary, Modifier.weight(0.85f))
         }
 
-        Spacer(modifier = Modifier.height(6.dp))
+        Spacer(modifier = Modifier.height(5.dp))
 
         // Controls row
         Row(
@@ -182,16 +208,20 @@ fun AcousticRtaScreen(
         ) {
             CompactChip("1/3 OCT", config.showOctaveBars, VsColors.Cyan) { onToggleOctaveBars(!config.showOctaveBars) }
             CompactChip("WTRFL", config.showWaterfall, VsColors.Green) { onToggleWaterfall(!config.showWaterfall) }
+            CompactChip("SCOPE", config.showScope, VsColors.Amber) { onToggleScope(!config.showScope) }
             PeakHoldMode.entries.forEach { mode ->
                 CompactChip(mode.label, config.peakHoldMode == mode, VsColors.Amber) { onSelectPeakHold(mode) }
             }
             CompactChip("CLR", false, VsColors.Red, onClick = onResetPeakHold)
+            SmoothingMode.entries.forEach { sm ->
+                CompactChip(sm.label, config.smoothingMode == sm, VsColors.TextSecondary) { onSelectSmoothing(sm) }
+            }
         }
 
-        Spacer(modifier = Modifier.height(5.dp))
+        Spacer(modifier = Modifier.height(4.dp))
 
         Text(
-            text = crosshairLabel ?: "LOG RTA (20 Hz – 20 kHz)  ·  Drag for cursor",
+            text = crosshairLabel ?: String.format(Locale.US, "LOG RTA (20 Hz – 20 kHz) · %.1f dBFS · Drag cursor", dbfs),
             style = VsText.Chip.copy(color = if (crosshairLabel != null) VsColors.Amber else VsColors.TextMuted, fontSize = 10.sp)
         )
         Spacer(modifier = Modifier.height(3.dp))
@@ -215,24 +245,60 @@ fun AcousticRtaScreen(
             onCrosshairChange = { crosshairX = it },
             modifier = Modifier
                 .fillMaxWidth()
-                .weight(if (config.showWaterfall) 1.3f else 2.0f)
+                .weight(if (config.showWaterfall || config.showScope) 1.25f else 1.95f)
         )
 
-        if (config.showWaterfall) {
-            Spacer(modifier = Modifier.height(6.dp))
+        if (config.showScope) {
+            Spacer(modifier = Modifier.height(4.dp))
+            Text("TIME-DOMAIN WAVEFORM (PCM FLOAT32)", style = VsText.Label.copy(fontSize = 9.sp))
+            Spacer(modifier = Modifier.height(2.dp))
+            OscilloscopeCanvas(
+                samples = waveSamples,
+                sampleCount = waveSamples.size,
+                minValue = -1.0f,
+                maxValue = 1.0f,
+                traceColor = VsColors.Green,
+                frameTick = frameTick,
+                baselineValue = 0f,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(0.65f)
+            )
+        } else if (config.showWaterfall) {
+            Spacer(modifier = Modifier.height(4.dp))
             Text("ACOUSTIC WATERFALL (LOG 20 Hz – 20 kHz)", style = VsText.Label.copy(fontSize = 9.sp))
-            Spacer(modifier = Modifier.height(3.dp))
+            Spacer(modifier = Modifier.height(2.dp))
             WaterfallCanvas(
                 state = waterfallState,
                 frameTick = frameTick,
                 crosshairNormX = crosshairX,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .weight(0.9f)
+                    .weight(0.85f)
             )
         }
 
-        Spacer(modifier = Modifier.height(6.dp))
+        Spacer(modifier = Modifier.height(4.dp))
+
+        // FFT Size & Window row
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("N:", style = VsText.Label)
+            AUDIO_FFT_SIZES.forEach { sz ->
+                CompactChip(sz.toString(), config.fftSize == sz, VsColors.Cyan) { onSelectFftSize(sz) }
+            }
+            Spacer(modifier = Modifier.width(3.dp))
+            WindowKind.entries.forEach { win ->
+                CompactChip(win.label, config.windowKind == win, VsColors.Amber) { onSelectWindow(win) }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(4.dp))
 
         // Collapsible Signal Generator bar
         Column(
@@ -244,7 +310,7 @@ fun AcousticRtaScreen(
                     if (config.genMode != GeneratorMode.OFF) VsColors.Amber else VsColors.BorderHairline,
                     RoundedCornerShape(8.dp)
                 )
-                .padding(horizontal = 10.dp, vertical = 6.dp)
+                .padding(horizontal = 10.dp, vertical = 5.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -253,27 +319,21 @@ fun AcousticRtaScreen(
             ) {
                 Text(
                     text = if (config.genMode == GeneratorMode.OFF) "SIGNAL GENERATOR (OFF)"
-                    else "GEN ACTIVE: ${config.genMode.label.uppercase()} · LIMITER ON",
+                    else "GEN: ${config.genMode.label.uppercase()} · LIMITER ON",
                     style = VsText.Label.copy(color = if (config.genMode == GeneratorMode.OFF) VsColors.TextSecondary else VsColors.Amber)
                 )
-                CompactChip(
-                    label = if (genExpanded) "HIDE" else "OPEN",
-                    selected = genExpanded,
-                    accent = VsColors.Amber,
-                    onClick = { genExpanded = !genExpanded }
-                )
+                CompactChip(if (genExpanded) "HIDE" else "OPEN", genExpanded, VsColors.Amber) { genExpanded = !genExpanded }
             }
 
             AnimatedVisibility(visible = genExpanded) {
-                Column(modifier = Modifier.padding(top = 6.dp)) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Column(modifier = Modifier.padding(top = 5.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                         GeneratorMode.entries.forEach { mode ->
                             CompactChip(
                                 label = mode.label,
                                 selected = config.genMode == mode,
-                                accent = if (mode == GeneratorMode.OFF) VsColors.TextSecondary else VsColors.Amber,
-                                onClick = { onSetGenMode(mode) }
-                            )
+                                accent = if (mode == GeneratorMode.OFF) VsColors.TextSecondary else VsColors.Amber
+                            ) { onSetGenMode(mode) }
                         }
                     }
 
@@ -281,18 +341,45 @@ fun AcousticRtaScreen(
                         Spacer(modifier = Modifier.height(4.dp))
                         val logVal = ((ln(config.genFreqHz) - ln(20f)) / (ln(20000f) - ln(20f))).coerceIn(0f, 1f)
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text("FREQUENCY", style = VsText.Label)
+                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                TONE_PRESETS_HZ.forEach { f ->
+                                    val lbl = if (f >= 1000f) "${(f / 1000f).toInt()}k" else "${f.toInt()}"
+                                    CompactChip(lbl, kotlin.math.abs(config.genFreqHz - f) < 2f, VsColors.Cyan) { onSetGenFreq(f) }
+                                }
+                            }
                             Text(String.format(Locale.US, "%.0f Hz", config.genFreqHz), style = VsText.Chip.copy(color = VsColors.Cyan))
                         }
                         Slider(
                             value = logVal,
-                            onValueChange = { norm ->
-                                val f = exp(ln(20f) + norm * (ln(20000f) - ln(20f)))
-                                onSetGenFreq(f)
-                            },
+                            onValueChange = { norm -> onSetGenFreq(exp(ln(20f) + norm * (ln(20000f) - ln(20f)))) },
                             colors = SliderDefaults.colors(thumbColor = VsColors.Cyan, activeTrackColor = VsColors.Cyan),
-                            modifier = Modifier.height(28.dp)
+                            modifier = Modifier.height(26.dp)
                         )
+                    } else if (config.genMode == GeneratorMode.LOG_SWEEP) {
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text(
+                                String.format(Locale.US, "SWEEP %.0f – %.0f Hz · %.1fs", config.genSweepStartHz, config.genSweepEndHz, config.genSweepDurationSec),
+                                style = VsText.Chip.copy(color = VsColors.Cyan, fontSize = 10.sp)
+                            )
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.padding(top = 3.dp)) {
+                            CompactChip("20–20k", config.genSweepStartHz <= 25f && config.genSweepEndHz >= 19000f, VsColors.Cyan) {
+                                onSetGenSweepRange(20f, 20000f, config.genSweepDurationSec)
+                            }
+                            CompactChip("20–500", config.genSweepEndHz <= 600f, VsColors.Cyan) {
+                                onSetGenSweepRange(20f, 500f, config.genSweepDurationSec)
+                            }
+                            CompactChip("2s", kotlin.math.abs(config.genSweepDurationSec - 2f) < 0.3f, VsColors.Amber) {
+                                onSetGenSweepRange(config.genSweepStartHz, config.genSweepEndHz, 2f)
+                            }
+                            CompactChip("4s", kotlin.math.abs(config.genSweepDurationSec - 4f) < 0.3f, VsColors.Amber) {
+                                onSetGenSweepRange(config.genSweepStartHz, config.genSweepEndHz, 4f)
+                            }
+                            CompactChip("8s", kotlin.math.abs(config.genSweepDurationSec - 8f) < 0.3f, VsColors.Amber) {
+                                onSetGenSweepRange(config.genSweepStartHz, config.genSweepEndHz, 8f)
+                            }
+                        }
                     }
 
                     Spacer(modifier = Modifier.height(2.dp))
@@ -305,7 +392,7 @@ fun AcousticRtaScreen(
                         valueRange = 0f..0.85f,
                         onValueChange = onSetGenGain,
                         colors = SliderDefaults.colors(thumbColor = VsColors.Amber, activeTrackColor = VsColors.Amber),
-                        modifier = Modifier.height(28.dp)
+                        modifier = Modifier.height(26.dp)
                     )
                 }
             }
@@ -327,7 +414,7 @@ fun AcousticRtaScreen(
                     )
                     Spacer(modifier = Modifier.height(10.dp))
                     Text(
-                        String.format(Locale.US, "Offset: %+.1f dB   (Now: %.1f dB SPL)", tempOffset, dbfs + tempOffset),
+                        String.format(Locale.US, "Offset: %+.1f dB   (Now: %.1f %s)", tempOffset, dbfs + tempOffset, config.weightingMode.unit),
                         style = VsText.Chip.copy(color = VsColors.Cyan)
                     )
                     Slider(

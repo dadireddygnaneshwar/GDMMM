@@ -20,11 +20,13 @@ data class SensorConfig(
     val gravityRemoval: Boolean = true,
     val vibroFftSize: Int = 512,
     val vibroWindow: WindowKind = WindowKind.HANN,
+    val vibroSmoothing: SmoothingMode = SmoothingMode.MED,
     val vibroWaterfall: Boolean = true,
     val impactThresholdG: Float = CalibrationStore.DEFAULT_IMPACT_THRESHOLD_G,
     val impactAutoRearm: Boolean = false,
     val impactArmed: Boolean = true,
     val fluxGeigerHaptics: Boolean = false,
+    val fluxShowSpectrum: Boolean = false,
     val sensorsActive: Boolean = false
 )
 
@@ -57,6 +59,7 @@ class SensorRepository(
     val vibroTelemetryBuffer: FloatBuffer get() = NativeDspBridge.vibroTelemetry
 
     val magTraceBuffer: FloatBuffer get() = NativeDspBridge.magTrace
+    val magFftBuffer: FloatBuffer get() = NativeDspBridge.magFftDb
     val magTelemetryBuffer: FloatBuffer get() = NativeDspBridge.magTelemetry
 
     val impactWaveBuffer: FloatBuffer get() = NativeDspBridge.impactWave
@@ -91,9 +94,11 @@ class SensorRepository(
 
     fun applyInitialConfig() {
         val c = _config.value
+        accelSensor?.let { NativeDspBridge.setAccelMaxRangeMps2(it.maximumRange) }
         NativeDspBridge.setVibroAxis(c.vibroAxis.nativeId)
         NativeDspBridge.setGravityRemoval(c.gravityRemoval)
         NativeDspBridge.configureVibroFft(c.vibroFftSize, c.vibroWindow.nativeId)
+        NativeDspBridge.setVibroSmoothing(c.vibroSmoothing.nativeId)
         NativeDspBridge.setImpactThresholdG(c.impactThresholdG)
         NativeDspBridge.setImpactAutoRearm(c.impactAutoRearm)
         if (c.impactArmed) {
@@ -103,7 +108,6 @@ class SensorRepository(
         }
     }
 
-    // Zero-allocation sensor callback: passes raw primitives straight to native C++ DSP.
     override fun onSensorChanged(event: SensorEvent) {
         val v = event.values
         val ts = event.timestamp
@@ -140,6 +144,11 @@ class SensorRepository(
         NativeDspBridge.configureVibroFft(c.vibroFftSize, c.vibroWindow.nativeId)
     }
 
+    fun setVibroSmoothing(mode: SmoothingMode) {
+        _config.value = _config.value.copy(vibroSmoothing = mode)
+        NativeDspBridge.setVibroSmoothing(mode.nativeId)
+    }
+
     fun setVibroWaterfall(show: Boolean) {
         _config.value = _config.value.copy(vibroWaterfall = show)
     }
@@ -150,6 +159,14 @@ class SensorRepository(
 
     fun clearMagnetometerTare() {
         NativeDspBridge.clearMagTare()
+    }
+
+    fun resetMagPeakHold() {
+        NativeDspBridge.resetMagPeakHold()
+    }
+
+    fun setFluxShowSpectrum(show: Boolean) {
+        _config.value = _config.value.copy(fluxShowSpectrum = show)
     }
 
     fun setFluxGeigerHaptics(enabled: Boolean) {
@@ -195,7 +212,6 @@ class SensorRepository(
         NativeDspBridge.updateMagTelemetry()
         if (_config.value.fluxGeigerHaptics) {
             val deltaUt = magTelemetryBuffer.get(5)
-            // Scale Geiger click rate between 1 Hz (5 uT) and 16 Hz (120+ uT)
             if (deltaUt > 5f) {
                 val norm = ((deltaUt - 5f) / 115f).coerceIn(0f, 1f)
                 val intervalMs = (900f - norm * 835f).toLong()
@@ -216,7 +232,14 @@ class SensorRepository(
         val peakJerk = t.get(6)
         val threshG = t.get(3)
         val windowMs = t.get(7)
-        if (impactHistory.recordIfNew(seq, nowMs, peakG, durationMs, peakJerk, threshG, windowMs)) {
+        val impulseGms = t.get(12)
+        val deltaVMps = t.get(13)
+        val saturated = t.get(15) > 0.5f
+        if (impactHistory.recordIfNew(
+                seq, nowMs, peakG, durationMs, peakJerk, threshG, windowMs,
+                impulseGms, deltaVMps, saturated
+            )
+        ) {
             _impactRecords.value = impactHistory.snapshot()
         }
     }

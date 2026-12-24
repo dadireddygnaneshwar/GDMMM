@@ -26,6 +26,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.vibrascope.data.SensorConfig
+import com.vibrascope.data.SmoothingMode
 import com.vibrascope.data.VibroAxis
 import com.vibrascope.data.WindowKind
 import com.vibrascope.ui.components.CompactChip
@@ -50,6 +51,7 @@ fun VibroRpmScreen(
     onToggleGravityRemoval: (Boolean) -> Unit,
     onSelectFftSize: (Int) -> Unit,
     onSelectWindow: (WindowKind) -> Unit,
+    onSelectSmoothing: (SmoothingMode) -> Unit,
     onToggleWaterfall: (Boolean) -> Unit
 ) {
     var crosshairX by remember { mutableStateOf<Float?>(null) }
@@ -59,12 +61,18 @@ fun VibroRpmScreen(
     val rpm = telemetry[3]
     val h2Rel = telemetry[5]
     val h3Rel = telemetry[7]
-    val h4Rel = telemetry[9]
     val diagFlag = telemetry[10].toInt()
     val rmsMps2 = telemetry[11]
     val rmsG = telemetry[12]
     val binCount = telemetry[14].toInt().coerceIn(2, magDb.size)
     val fftSize = telemetry[15].toInt().coerceAtLeast(256)
+    val velMmS = telemetry[16]
+    val isoZone = telemetry[17].toInt()
+    val crestFactor = telemetry[18]
+    val kurtosis = telemetry[19]
+    val pkPkG = telemetry[20]
+    val snrDb = telemetry[21]
+    val mainsFlag = telemetry[23].toInt()
     val maxHz = (fs * 0.5f).coerceAtLeast(20f)
 
     val (diagText, diagColor) = when (diagFlag) {
@@ -72,6 +80,13 @@ fun VibroRpmScreen(
         2 -> "MISALIGN (2x)" to VsColors.Amber
         1 -> "UNBALANCE (1x)" to VsColors.Cyan
         else -> "NOMINAL" to VsColors.Green
+    }
+
+    val (isoText, isoColor) = when (isoZone) {
+        0 -> "ISO A" to VsColors.Green
+        1 -> "ISO B" to VsColors.Cyan
+        2 -> "ISO C" to VsColors.Amber
+        else -> "ISO D" to VsColors.Red
     }
 
     val crosshairLabel = crosshairX?.let { norm ->
@@ -86,13 +101,13 @@ fun VibroRpmScreen(
             .fillMaxSize()
             .padding(horizontal = 10.dp, vertical = 8.dp)
     ) {
-        // Tachometer & RMS Readout Row
+        // Tachometer & ISO Severity Row
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(VsColors.PanelSlate, RoundedCornerShape(8.dp))
                 .border(1.dp, VsColors.BorderHairline, RoundedCornerShape(8.dp))
-                .padding(horizontal = 12.dp, vertical = 8.dp),
+                .padding(horizontal = 12.dp, vertical = 7.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
@@ -101,92 +116,106 @@ fun VibroRpmScreen(
                 Row(verticalAlignment = Alignment.Bottom) {
                     Text(
                         text = if (f0 > 0.5f) String.format(Locale.US, "%.0f", rpm) else "---",
-                        style = VsText.ReadoutLarge.copy(color = VsColors.Cyan, fontSize = 32.sp)
+                        style = VsText.ReadoutLarge.copy(color = VsColors.Cyan, fontSize = 30.sp)
                     )
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("RPM", style = VsText.Chip.copy(color = VsColors.TextSecondary), modifier = Modifier.padding(bottom = 4.dp))
+                    Text("RPM", style = VsText.Chip.copy(color = VsColors.TextSecondary), modifier = Modifier.padding(bottom = 3.dp))
+                    if (mainsFlag == 50 || mainsFlag == 60) {
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "${mainsFlag}Hz MAINS",
+                            style = VsText.Chip.copy(color = VsColors.Amber, fontSize = 9.sp, fontWeight = FontWeight.Bold),
+                            modifier = Modifier
+                                .padding(bottom = 4.dp)
+                                .background(VsColors.AmberDim, RoundedCornerShape(3.dp))
+                                .padding(horizontal = 4.dp, vertical = 1.dp)
+                        )
+                    }
                 }
                 Text(
-                    text = String.format(Locale.US, "f₀ %.2f Hz   2× %+.1f dBc   3× %+.1f dBc", f0, h2Rel, h3Rel),
-                    style = VsText.Chip.copy(color = VsColors.Amber, fontSize = 10.sp)
+                    text = String.format(Locale.US, "f₀ %.2f Hz · SNR %.0f dB · 2× %+.0f · 3× %+.0f", f0, snrDb, h2Rel, h3Rel),
+                    style = VsText.Chip.copy(color = VsColors.Amber, fontSize = 9.5.sp)
                 )
             }
-            Column(horizontalAlignment = Alignment.End) {
+            Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(
                     text = diagText,
-                    style = VsText.Chip.copy(color = diagColor, fontWeight = FontWeight.Bold),
+                    style = VsText.Chip.copy(color = diagColor, fontWeight = FontWeight.Bold, fontSize = 10.sp),
                     modifier = Modifier
                         .background(diagColor.copy(alpha = 0.14f), RoundedCornerShape(4.dp))
                         .border(1.dp, diagColor.copy(alpha = 0.5f), RoundedCornerShape(4.dp))
-                        .padding(horizontal = 7.dp, vertical = 3.dp)
+                        .padding(horizontal = 6.dp, vertical = 2.dp)
                 )
-                Spacer(modifier = Modifier.height(6.dp))
                 Text(
-                    text = String.format(Locale.US, "4× %+.1f dBc", h4Rel),
-                    style = VsText.Chip.copy(color = VsColors.TextMuted, fontSize = 10.sp)
+                    text = String.format(Locale.US, "%s · %.2f mm/s", isoText, velMmS),
+                    style = VsText.Chip.copy(color = isoColor, fontWeight = FontWeight.Bold, fontSize = 10.sp),
+                    modifier = Modifier
+                        .background(isoColor.copy(alpha = 0.14f), RoundedCornerShape(4.dp))
+                        .border(1.dp, isoColor.copy(alpha = 0.5f), RoundedCornerShape(4.dp))
+                        .padding(horizontal = 6.dp, vertical = 2.dp)
                 )
             }
         }
 
-        Spacer(modifier = Modifier.height(6.dp))
+        Spacer(modifier = Modifier.height(5.dp))
 
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            MetricCell("RMS ACCEL", String.format(Locale.US, "%.3f", rmsMps2), "m/s²", VsColors.TextPrimary, Modifier.weight(1f))
-            MetricCell("RMS G", String.format(Locale.US, "%.4f", rmsG), "g", VsColors.Cyan, Modifier.weight(1f))
-            MetricCell("NYQUIST", String.format(Locale.US, "%.1f", maxHz), "Hz", VsColors.TextSecondary, Modifier.weight(1f))
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+            MetricCell("RMS", String.format(Locale.US, "%.3f", rmsMps2), "m/s²", VsColors.TextPrimary, Modifier.weight(1f))
+            MetricCell("PK-PK", String.format(Locale.US, "%.3f", pkPkG), "g", VsColors.Cyan, Modifier.weight(1f))
+            MetricCell(
+                "CREST",
+                String.format(Locale.US, "%.2f", crestFactor),
+                "",
+                if (crestFactor > 3.5f) VsColors.Red else VsColors.TextPrimary,
+                Modifier.weight(0.85f)
+            )
+            MetricCell(
+                "KURT",
+                String.format(Locale.US, "%+.2f", kurtosis),
+                "",
+                if (kurtosis > 3.0f) VsColors.Amber else VsColors.Green,
+                Modifier.weight(0.9f)
+            )
         }
 
-        Spacer(modifier = Modifier.height(6.dp))
+        Spacer(modifier = Modifier.height(5.dp))
 
-        // Axis selector & Gravity DC removal
+        // Axis, DC removal, Smoothing, Waterfall toggles
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             VibroAxis.entries.forEach { axis ->
-                CompactChip(
-                    label = axis.label,
-                    selected = config.vibroAxis == axis,
-                    accent = VsColors.Cyan,
-                    onClick = { onSelectAxis(axis) }
-                )
+                CompactChip(axis.label, config.vibroAxis == axis, VsColors.Cyan) { onSelectAxis(axis) }
             }
             CompactChip(
-                label = if (config.gravityRemoval) "-1g DC" else "RAW DC",
-                selected = config.gravityRemoval,
-                accent = VsColors.Amber,
-                onClick = { onToggleGravityRemoval(!config.gravityRemoval) }
-            )
-            CompactChip(
-                label = "WTRFL",
-                selected = config.vibroWaterfall,
-                accent = VsColors.Green,
-                onClick = { onToggleWaterfall(!config.vibroWaterfall) }
-            )
-        }
-
-        Spacer(modifier = Modifier.height(6.dp))
-
-        // Crosshair readout bar
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text(
-                text = crosshairLabel ?: "FFT SPECTRUM (0 – ${String.format(Locale.US, "%.0f", maxHz)} Hz)  ·  Drag for cursor",
-                style = VsText.Chip.copy(color = if (crosshairLabel != null) VsColors.Amber else VsColors.TextMuted, fontSize = 10.sp)
-            )
-            if (crosshairX != null) {
-                Text(
-                    text = "1x/2x/3x",
-                    style = VsText.Chip.copy(color = VsColors.Cyan, fontSize = 10.sp)
-                )
+                if (config.gravityRemoval) "-1g DC" else "RAW DC",
+                config.gravityRemoval,
+                VsColors.Amber
+            ) { onToggleGravityRemoval(!config.gravityRemoval) }
+            CompactChip("WTRFL", config.vibroWaterfall, VsColors.Green) { onToggleWaterfall(!config.vibroWaterfall) }
+            SmoothingMode.entries.forEach { sm ->
+                CompactChip(sm.label, config.vibroSmoothing == sm, VsColors.TextSecondary) { onSelectSmoothing(sm) }
             }
         }
 
         Spacer(modifier = Modifier.height(4.dp))
 
-        // Live FFT Spectrum with harmonic markers
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text(
+                text = crosshairLabel ?: String.format(Locale.US, "FFT (0 – %.0f Hz) · RMS %.4fg · Drag cursor", maxHz, rmsG),
+                style = VsText.Chip.copy(color = if (crosshairLabel != null) VsColors.Amber else VsColors.TextMuted, fontSize = 10.sp)
+            )
+            if (f0 > 1.5f) {
+                Text("1×/2×/3×", style = VsText.Chip.copy(color = VsColors.Cyan, fontSize = 10.sp))
+            }
+        }
+
+        Spacer(modifier = Modifier.height(3.dp))
+
         SpectrumCanvas(
             magDb = magDb,
             binCount = binCount,
@@ -205,26 +234,25 @@ fun VibroRpmScreen(
             onCrosshairChange = { crosshairX = it },
             modifier = Modifier
                 .fillMaxWidth()
-                .weight(if (config.vibroWaterfall) 1.25f else 1.8f)
+                .weight(if (config.vibroWaterfall) 1.25f else 1.85f)
         )
 
         if (config.vibroWaterfall) {
-            Spacer(modifier = Modifier.height(6.dp))
+            Spacer(modifier = Modifier.height(5.dp))
             Text("SPECTROGRAM WATERFALL (TIME ↓)", style = VsText.Label.copy(fontSize = 9.sp))
-            Spacer(modifier = Modifier.height(3.dp))
+            Spacer(modifier = Modifier.height(2.dp))
             WaterfallCanvas(
                 state = waterfallState,
                 frameTick = frameTick,
                 crosshairNormX = crosshairX,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .weight(1.0f)
+                    .weight(0.95f)
             )
         }
 
-        Spacer(modifier = Modifier.height(6.dp))
+        Spacer(modifier = Modifier.height(5.dp))
 
-        // FFT Size & Window Row
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -234,21 +262,11 @@ fun VibroRpmScreen(
         ) {
             Text("N:", style = VsText.Label)
             VIBRO_FFT_SIZES.forEach { sz ->
-                CompactChip(
-                    label = sz.toString(),
-                    selected = config.vibroFftSize == sz,
-                    accent = VsColors.Cyan,
-                    onClick = { onSelectFftSize(sz) }
-                )
+                CompactChip(sz.toString(), config.vibroFftSize == sz, VsColors.Cyan) { onSelectFftSize(sz) }
             }
             Spacer(modifier = Modifier.width(4.dp))
             WindowKind.entries.forEach { win ->
-                CompactChip(
-                    label = win.label,
-                    selected = config.vibroWindow == win,
-                    accent = VsColors.Amber,
-                    onClick = { onSelectWindow(win) }
-                )
+                CompactChip(win.label, config.vibroWindow == win, VsColors.Amber) { onSelectWindow(win) }
             }
         }
     }

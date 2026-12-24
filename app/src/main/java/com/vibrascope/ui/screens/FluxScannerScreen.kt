@@ -30,6 +30,7 @@ import com.vibrascope.data.SensorConfig
 import com.vibrascope.ui.components.CompactChip
 import com.vibrascope.ui.components.MetricCell
 import com.vibrascope.ui.components.OscilloscopeCanvas
+import com.vibrascope.ui.components.SpectrumCanvas
 import com.vibrascope.ui.theme.VsColors
 import com.vibrascope.ui.theme.VsText
 import java.util.Locale
@@ -38,10 +39,13 @@ import java.util.Locale
 fun FluxScannerScreen(
     config: SensorConfig,
     trace: FloatArray,
+    magFftDb: FloatArray,
     telemetry: FloatArray,
     frameTick: Long,
     onTare: () -> Unit,
     onClearTare: () -> Unit,
+    onResetPeakHold: () -> Unit,
+    onToggleSpectrum: (Boolean) -> Unit,
     onToggleGeiger: (Boolean) -> Unit
 ) {
     var crosshairX by remember { mutableStateOf<Float?>(null) }
@@ -54,8 +58,12 @@ fun FluxScannerScreen(
     val deltaUt = telemetry[5]
     val acVariance = telemetry[6]
     val isTared = telemetry[7] > 0.5f
+    val peakDeltaUt = telemetry[12]
+    val inclinationDeg = telemetry[13]
+    val acPeakHz = telemetry[14]
+    val statusCode = telemetry[15].toInt()
+    val resolveLevel = statusCode % 10
 
-    // Determine dynamic plot ceiling with comfortable headroom.
     var maxSample = 10f
     for (i in trace.indices) {
         if (trace[i] > maxSample) maxSample = trace[i]
@@ -75,9 +83,23 @@ fun FluxScannerScreen(
         else -> VsColors.Green
     }
 
+    val nyquist = (magFs * 0.5f).coerceAtLeast(10f)
+    val mainsNote = when {
+        resolveLevel >= 2 -> String.format(Locale.US, "%.0f Hz sensor: 50/60 Hz AC directly resolvable", magFs)
+        resolveLevel == 1 -> String.format(Locale.US, "%.0f Hz sensor: 50 Hz near Nyquist, 60 Hz aliases", magFs)
+        magFs > 0f -> String.format(Locale.US, "%.0f Hz sensor: 50 Hz aliases to %.1f Hz / DC", magFs, kotlin.math.abs(50f - kotlin.math.round(50f / magFs) * magFs))
+        else -> "Waiting for magnetometer samples..."
+    }
+
     val crosshairLabel = crosshairX?.let { norm ->
-        val idx = (norm * (trace.size - 1)).toInt().coerceIn(0, trace.size - 1)
-        String.format(Locale.US, "CURSOR  Sample #%d  %.2f µT", idx, trace[idx])
+        if (config.fluxShowSpectrum) {
+            val freq = norm * nyquist
+            val k = (norm * (magFftDb.size - 1)).toInt().coerceIn(0, magFftDb.size - 1)
+            String.format(Locale.US, "CURSOR  %.2f Hz   %.1f dBµT", freq, magFftDb[k])
+        } else {
+            val idx = (norm * (trace.size - 1)).toInt().coerceIn(0, trace.size - 1)
+            String.format(Locale.US, "CURSOR  Sample #%d   %.2f µT", idx, trace[idx])
+        }
     }
 
     Column(
@@ -91,7 +113,7 @@ fun FluxScannerScreen(
                 .fillMaxWidth()
                 .background(VsColors.PanelSlate, RoundedCornerShape(8.dp))
                 .border(1.dp, VsColors.BorderHairline, RoundedCornerShape(8.dp))
-                .padding(horizontal = 12.dp, vertical = 10.dp),
+                .padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
@@ -100,42 +122,42 @@ fun FluxScannerScreen(
                 Row(verticalAlignment = Alignment.Bottom) {
                     Text(
                         text = String.format(Locale.US, "%.1f", deltaUt),
-                        style = VsText.ReadoutLarge.copy(color = anomalyColor, fontSize = 34.sp)
+                        style = VsText.ReadoutLarge.copy(color = anomalyColor, fontSize = 32.sp)
                     )
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("µT", style = VsText.Chip.copy(color = VsColors.TextSecondary), modifier = Modifier.padding(bottom = 4.dp))
+                    Text("µT", style = VsText.Chip.copy(color = VsColors.TextSecondary), modifier = Modifier.padding(bottom = 3.dp))
                 }
                 Text(
-                    text = String.format(Locale.US, "ABS %.1f µT · %.0f Hz sensor", totalUt, magFs),
-                    style = VsText.Chip.copy(color = VsColors.TextMuted, fontSize = 10.sp)
+                    text = String.format(Locale.US, "ABS %.1f µT · PK %.1f µT · DIP %+.0f°", totalUt, peakDeltaUt, inclinationDeg),
+                    style = VsText.Chip.copy(color = VsColors.Amber, fontSize = 9.5.sp)
                 )
             }
-            Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                CompactChip("ZERO / TARE", isTared, VsColors.Cyan, onClick = onTare)
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    CompactChip("TARE", isTared, VsColors.Cyan, onClick = onTare)
                     if (isTared) {
-                        CompactChip("CLEAR", false, VsColors.TextSecondary, onClick = onClearTare)
+                        CompactChip("CLR", false, VsColors.TextSecondary, onClick = onClearTare)
                     }
-                    CompactChip(
-                        label = if (config.fluxGeigerHaptics) "TICK ON" else "TICK",
-                        selected = config.fluxGeigerHaptics,
-                        accent = VsColors.Amber,
-                        onClick = { onToggleGeiger(!config.fluxGeigerHaptics) }
-                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    CompactChip("PK RST", false, VsColors.Red, onClick = onResetPeakHold)
+                    CompactChip(if (config.fluxGeigerHaptics) "TICK ON" else "TICK", config.fluxGeigerHaptics, VsColors.Amber) {
+                        onToggleGeiger(!config.fluxGeigerHaptics)
+                    }
                 }
             }
         }
 
         Spacer(modifier = Modifier.height(6.dp))
 
-        // 3-Axis XYZ µT Readouts
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
             MetricCell("X AXIS", String.format(Locale.US, "%+.1f", xUt), "µT", VsColors.TextPrimary, Modifier.weight(1f))
             MetricCell("Y AXIS", String.format(Locale.US, "%+.1f", yUt), "µT", VsColors.TextPrimary, Modifier.weight(1f))
             MetricCell("Z AXIS", String.format(Locale.US, "%+.1f", zUt), "µT", VsColors.TextPrimary, Modifier.weight(1f))
+            MetricCell("AC PK", if (acPeakHz > 0f) String.format(Locale.US, "%.1f", acPeakHz) else "---", "Hz", VsColors.Amber, Modifier.weight(0.95f))
         }
 
-        Spacer(modifier = Modifier.height(8.dp))
+        Spacer(modifier = Modifier.height(6.dp))
 
         // AC Variance / Live Wire Indicator Bar
         Column(
@@ -143,17 +165,17 @@ fun FluxScannerScreen(
                 .fillMaxWidth()
                 .background(VsColors.PanelSlate, RoundedCornerShape(8.dp))
                 .border(1.dp, VsColors.BorderHairline, RoundedCornerShape(8.dp))
-                .padding(horizontal = 10.dp, vertical = 8.dp)
+                .padding(horizontal = 10.dp, vertical = 7.dp)
         ) {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Text("AC VARIANCE / FIELD FLUCTUATION", style = VsText.Label)
                 Text(
                     text = String.format(
                         Locale.US,
-                        "%.2f µT RMS  (%s)",
+                        "%.2f µT RMS (%s)",
                         acVariance,
                         when {
-                            acVariance >= 8f -> "STRONG AC"
+                            acVariance >= 8f -> "STRONG"
                             acVariance >= 2.5f -> "ELEVATED"
                             else -> "QUIET"
                         }
@@ -161,11 +183,11 @@ fun FluxScannerScreen(
                     style = VsText.Chip.copy(color = acColor, fontWeight = FontWeight.Bold)
                 )
             }
-            Spacer(modifier = Modifier.height(6.dp))
+            Spacer(modifier = Modifier.height(5.dp))
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(10.dp)
+                    .height(9.dp)
                     .clip(RoundedCornerShape(5.dp))
                     .background(VsColors.OledBlack)
                     .border(1.dp, VsColors.BorderHairline, RoundedCornerShape(5.dp))
@@ -177,42 +199,78 @@ fun FluxScannerScreen(
                         .background(acColor)
                 )
             }
-            if (magFs > 0f && magFs < 120f) {
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    text = String.format(Locale.US, "Note: sensor rate is %.0f Hz — AC detection reflects aliased variance.", magFs),
-                    style = VsText.Chip.copy(color = VsColors.TextMuted, fontSize = 9.sp)
-                )
-            }
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(mainsNote, style = VsText.Chip.copy(color = VsColors.TextMuted, fontSize = 9.5.sp))
         }
 
-        Spacer(modifier = Modifier.height(8.dp))
-
-        Text(
-            text = crosshairLabel ?: String.format(Locale.US, "ROLLING FLUX TRACE (0 – %.0f µT)  ·  Drag for cursor", plotMax),
-            style = VsText.Chip.copy(color = if (crosshairLabel != null) VsColors.Amber else VsColors.TextMuted, fontSize = 10.sp)
-        )
-        Spacer(modifier = Modifier.height(4.dp))
-
-        OscilloscopeCanvas(
-            samples = trace,
-            sampleCount = trace.size,
-            minValue = 0f,
-            maxValue = plotMax,
-            traceColor = anomalyColor,
-            frameTick = frameTick,
-            baselineValue = if (isTared) 0f else 48f,
-            crosshairNormX = crosshairX,
-            onCrosshairChange = { crosshairX = it },
-            modifier = Modifier
-                .fillMaxWidth()
-                .weight(1f)
-        )
-
         Spacer(modifier = Modifier.height(6.dp))
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = crosshairLabel ?: if (config.fluxShowSpectrum) {
+                    String.format(Locale.US, "MAG FFT SPECTRUM (0 – %.1f Hz)", nyquist)
+                } else {
+                    String.format(Locale.US, "ROLLING FLUX TRACE (0 – %.0f µT)", plotMax)
+                },
+                style = VsText.Chip.copy(color = if (crosshairLabel != null) VsColors.Amber else VsColors.TextMuted, fontSize = 10.sp)
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                CompactChip("TRACE", !config.fluxShowSpectrum, VsColors.Cyan) {
+                    crosshairX = null
+                    onToggleSpectrum(false)
+                }
+                CompactChip("FFT", config.fluxShowSpectrum, VsColors.Amber) {
+                    crosshairX = null
+                    onToggleSpectrum(true)
+                }
+            }
+        }
+        Spacer(modifier = Modifier.height(3.dp))
+
+        if (config.fluxShowSpectrum) {
+            SpectrumCanvas(
+                magDb = magFftDb,
+                binCount = magFftDb.size,
+                sampleRateHz = magFs.coerceAtLeast(10f),
+                fftSize = trace.size,
+                minHz = 0f,
+                maxHz = nyquist,
+                minDb = -60f,
+                maxDb = 30f,
+                logScale = false,
+                traceColor = VsColors.Amber,
+                frameTick = frameTick,
+                crosshairNormX = crosshairX,
+                onCrosshairChange = { crosshairX = it },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+            )
+        } else {
+            OscilloscopeCanvas(
+                samples = trace,
+                sampleCount = trace.size,
+                minValue = 0f,
+                maxValue = plotMax,
+                traceColor = anomalyColor,
+                frameTick = frameTick,
+                baselineValue = if (isTared) 0f else 48f,
+                crosshairNormX = crosshairX,
+                onCrosshairChange = { crosshairX = it },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+            )
+        }
+
+        Spacer(modifier = Modifier.height(5.dp))
         Text(
-            text = "Tip: Tap ZERO / TARE in open air before scanning walls for metal studs, rebar, speakers, or powered conduits.",
-            style = VsText.Chip.copy(color = VsColors.TextSecondary, fontSize = 10.sp)
+            text = "Tip: Tap TARE in open air before sweeping walls for studs, rebar, speakers, or powered conduits.",
+            style = VsText.Chip.copy(color = VsColors.TextSecondary, fontSize = 9.5.sp)
         )
     }
 }

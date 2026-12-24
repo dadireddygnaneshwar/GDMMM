@@ -74,8 +74,10 @@ fun VibraScopeRoot(
     val audioMagDb = remember { FloatArray(NativeDspBridge.AUDIO_MAX_BINS) { -100f } }
     val audioPeakHold = remember { FloatArray(NativeDspBridge.AUDIO_MAX_BINS) { -100f } }
     val audioOctave = remember { FloatArray(NativeDspBridge.AUDIO_OCTAVE_BANDS) { -100f } }
+    val audioWave = remember { FloatArray(NativeDspBridge.AUDIO_WAVE_SAMPLES) }
     val audioTelemetry = remember { FloatArray(NativeDspBridge.AUDIO_TELEMETRY_SIZE) }
     val magTrace = remember { FloatArray(NativeDspBridge.MAG_TRACE_SIZE) }
+    val magFftDb = remember { FloatArray(NativeDspBridge.MAG_FFT_BINS) { -80f } }
     val magTelemetry = remember { FloatArray(NativeDspBridge.MAG_TELEMETRY_SIZE) }
     val impactWave = remember { FloatArray(NativeDspBridge.IMPACT_OUT_SIZE) { 1f } }
     val impactTelemetry = remember { FloatArray(NativeDspBridge.IMPACT_TELEMETRY_SIZE) }
@@ -109,7 +111,6 @@ fun VibraScopeRoot(
         onResult = writeExportUri
     )
 
-    // Lifecycle safety: stop AAudio streams & unregister SensorManager immediately in ON_PAUSE/ON_STOP.
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
@@ -139,7 +140,6 @@ fun VibraScopeRoot(
         }
     }
 
-    // Start/stop mic capture strictly when entering/leaving Acoustic tab.
     LaunchedEffect(selectedTab, audioConfig.hasMicPermission, isResumed) {
         if (!isResumed) return@LaunchedEffect
         if (selectedTab == InstrumentTab.ACOUSTIC && audioConfig.hasMicPermission) {
@@ -149,7 +149,6 @@ fun VibraScopeRoot(
         }
     }
 
-    // Frame-synchronized zero-allocation polling loop.
     LaunchedEffect(isResumed, selectedTab, isFrozen) {
         var counter = 0L
         while (isResumed && !isFrozen) {
@@ -174,7 +173,10 @@ fun VibraScopeRoot(
                         copyFromDirect(audioRepo.magDbBuffer, audioMagDb, bins)
                         copyFromDirect(audioRepo.peakHoldBuffer, audioPeakHold, bins)
                         copyFromDirect(audioRepo.octaveBuffer, audioOctave)
-                        if (audioConfig.showWaterfall && (counter % 2L == 0L)) {
+                        if (audioConfig.showScope) {
+                            copyFromDirect(audioRepo.waveBuffer, audioWave)
+                        }
+                        if (audioConfig.showWaterfall && !audioConfig.showScope && (counter % 2L == 0L)) {
                             audioWaterfall.pushRowLog(
                                 magDb = audioMagDb,
                                 binCount = bins,
@@ -191,6 +193,7 @@ fun VibraScopeRoot(
                         sensorRepo.updateMagFrame(nowMs)
                         copyFromDirect(sensorRepo.magTelemetryBuffer, magTelemetry)
                         copyFromDirect(sensorRepo.magTraceBuffer, magTrace)
+                        copyFromDirect(sensorRepo.magFftBuffer, magFftDb)
                     }
                     InstrumentTab.IMPACT -> {
                         sensorRepo.updateImpactFrame(nowMs)
@@ -205,7 +208,7 @@ fun VibraScopeRoot(
     }
 
     val liveHzText = when (selectedTab) {
-        InstrumentTab.VIBRO -> String.format(Locale.US, "ACCEL %.1f Hz · %s", vibroTelemetry[0], sensorConfig.vibroAxis.label)
+        InstrumentTab.VIBRO -> String.format(Locale.US, "ACCEL %.1f Hz · %s · v1.1", vibroTelemetry[0], sensorConfig.vibroAxis.label)
         InstrumentTab.ACOUSTIC -> String.format(Locale.US, "AAUDIO %.0f Hz · %s", audioTelemetry[0], if (audioConfig.isMicRunning) "LIVE" else "WAIT")
         InstrumentTab.FLUX -> String.format(Locale.US, "MAG %.1f Hz · OFFLINE", magTelemetry[0])
         InstrumentTab.IMPACT -> String.format(Locale.US, "ACCEL %.1f Hz · %.1fG TRIG", impactTelemetry[0], sensorConfig.impactThresholdG)
@@ -238,6 +241,7 @@ fun VibraScopeRoot(
                     onToggleGravityRemoval = { sensorRepo.setGravityRemoval(it) },
                     onSelectFftSize = { sensorRepo.setVibroFftSize(it) },
                     onSelectWindow = { sensorRepo.setVibroWindow(it) },
+                    onSelectSmoothing = { sensorRepo.setVibroSmoothing(it) },
                     onToggleWaterfall = { sensorRepo.setVibroWaterfall(it) }
                 )
                 InstrumentTab.ACOUSTIC -> AcousticRtaScreen(
@@ -245,27 +249,37 @@ fun VibraScopeRoot(
                     magDb = audioMagDb,
                     peakHoldDb = audioPeakHold,
                     octaveDb = audioOctave,
+                    waveSamples = audioWave,
                     telemetry = audioTelemetry,
                     waterfallState = audioWaterfall,
                     frameTick = frameTick,
                     onRequestMicPermission = onRequestMicPermission,
-                    onToggleAWeighting = { audioRepo.setAWeighting(it) },
+                    onSelectWeighting = { audioRepo.setWeightingMode(it) },
+                    onSelectFftSize = { audioRepo.setFftSize(it) },
+                    onSelectWindow = { audioRepo.setWindow(it) },
+                    onSelectSmoothing = { audioRepo.setSmoothingMode(it) },
                     onSelectPeakHold = { audioRepo.setPeakHoldMode(it) },
                     onResetPeakHold = { audioRepo.resetPeakHold() },
+                    onResetLeq = { audioRepo.resetLeq() },
                     onToggleOctaveBars = { audioRepo.setShowOctaveBars(it) },
                     onToggleWaterfall = { audioRepo.setShowWaterfall(it) },
+                    onToggleScope = { audioRepo.setShowScope(it) },
                     onSetSplOffset = { audioRepo.setSplOffsetDb(it) },
                     onSetGenMode = { audioRepo.setGeneratorMode(it) },
                     onSetGenFreq = { audioRepo.setGeneratorFreq(it) },
+                    onSetGenSweepRange = { s, e, d -> audioRepo.setGeneratorSweepRange(s, e, d) },
                     onSetGenGain = { audioRepo.setGeneratorGain(it) }
                 )
                 InstrumentTab.FLUX -> FluxScannerScreen(
                     config = sensorConfig,
                     trace = magTrace,
+                    magFftDb = magFftDb,
                     telemetry = magTelemetry,
                     frameTick = frameTick,
                     onTare = { sensorRepo.tareMagnetometer() },
                     onClearTare = { sensorRepo.clearMagnetometerTare() },
+                    onResetPeakHold = { sensorRepo.resetMagPeakHold() },
+                    onToggleSpectrum = { sensorRepo.setFluxShowSpectrum(it) },
                     onToggleGeiger = { sensorRepo.setFluxGeigerHaptics(it) }
                 )
                 InstrumentTab.IMPACT -> ImpactTriggerScreen(
@@ -317,7 +331,18 @@ fun VibraScopeRoot(
                         } else {
                             DataExporter.formatSpectrumJson(
                                 "vibro_rpm", fs, fftSize, vibroMagDb, bins, vibroTelemetry[1],
-                                mapOf("rpm" to vibroTelemetry[3], "rmsMps2" to vibroTelemetry[11], "rmsG" to vibroTelemetry[12])
+                                mapOf(
+                                    "rpm" to vibroTelemetry[3],
+                                    "rmsMps2" to vibroTelemetry[11],
+                                    "rmsG" to vibroTelemetry[12],
+                                    "velocityMmS" to vibroTelemetry[16],
+                                    "isoZone" to vibroTelemetry[17],
+                                    "crestFactor" to vibroTelemetry[18],
+                                    "excessKurtosis" to vibroTelemetry[19],
+                                    "peakToPeakG" to vibroTelemetry[20],
+                                    "snrDb" to vibroTelemetry[21],
+                                    "thdPercent" to vibroTelemetry[22]
+                                )
                             )
                         }
                     }
@@ -330,7 +355,19 @@ fun VibraScopeRoot(
                         } else {
                             DataExporter.formatSpectrumJson(
                                 "acoustic_rta", sr, fftSize, audioMagDb, bins, audioTelemetry[5],
-                                mapOf("splDb" to audioTelemetry[2], "dbfs" to audioTelemetry[1], "splOffsetDb" to audioConfig.splOffsetDb)
+                                mapOf(
+                                    "splDb" to audioTelemetry[2],
+                                    "dbfs" to audioTelemetry[1],
+                                    "dbaFast" to audioTelemetry[12],
+                                    "dbcFast" to audioTelemetry[13],
+                                    "dbzFast" to audioTelemetry[14],
+                                    "slowSpl" to audioTelemetry[15],
+                                    "leqSpl" to audioTelemetry[16],
+                                    "crestFactorDb" to audioTelemetry[17],
+                                    "thdPercent" to audioTelemetry[18],
+                                    "snrDb" to audioTelemetry[19],
+                                    "splOffsetDb" to audioConfig.splOffsetDb
+                                )
                             )
                         }
                     }
@@ -348,15 +385,21 @@ fun VibraScopeRoot(
                         }
                     }
                     InstrumentTab.IMPACT -> {
+                        val trigNormX = impactTelemetry[11].coerceIn(0.01f, 0.99f)
+                        val impGms = impactTelemetry[12]
+                        val dVMps = impactTelemetry[13]
+                        val sat = impactTelemetry[15] > 0.5f
                         if (format == ExportFormat.CSV) {
                             DataExporter.formatImpactCsv(
                                 impactTelemetry[7], impactTelemetry[4], impactTelemetry[5],
-                                impactTelemetry[6], impactTelemetry[3], impactWave
+                                impactTelemetry[6], impactTelemetry[3], impactWave,
+                                trigNormX, impGms, dVMps, sat
                             )
                         } else {
                             DataExporter.formatImpactJson(
                                 impactTelemetry[7], impactTelemetry[4], impactTelemetry[5],
-                                impactTelemetry[6], impactTelemetry[3], impactWave, impactHistory
+                                impactTelemetry[6], impactTelemetry[3], impactWave, impactHistory,
+                                trigNormX, impGms, dVMps, sat
                             )
                         }
                     }

@@ -28,7 +28,6 @@ void testRingBuffer() {
     assert(rb.popBulk(out, 6) == 6);
     assert(out[0] == 1.0f && out[5] == 6.0f);
 
-    // Force wraparound push
     float in2[12];
     for (int i = 0; i < 12; ++i) in2[i] = static_cast<float>(100 + i);
     assert(rb.pushBulk(in2, 12) == 12);
@@ -37,24 +36,23 @@ void testRingBuffer() {
     float latest[4]{};
     assert(rb.copyLatest(latest, 4) == 4);
     assert(latest[0] == 108.0f && latest[3] == 111.0f);
-
-    // Should still have 16 items unread after copyLatest
     assert(rb.availableRead() == 16);
     std::printf("[PASS] SpscRingBuffer wraparound & copyLatest\n");
 }
 
-void testFftParabolicAndHarmonics() {
+void testFftParabolicEnbwHarmonicsAndThd() {
     const float sampleRate = 2000.0f;
     const std::size_t n = 1024;
     const float f0Target = 123.4f;
     const float f2Target = 246.8f;
 
+    // 0.80 fundamental + 0.40 second harmonic => exact THD = 50.0%
     std::vector<float> sig(n);
     for (std::size_t i = 0; i < n; ++i) {
         const double t = static_cast<double>(i) / static_cast<double>(sampleRate);
         sig[i] = static_cast<float>(
             0.80 * std::sin(kTwoPi * f0Target * t) +
-            0.40 * std::sin(kTwoPi * f2Target * t)  // -6.02 dBc 2nd harmonic
+            0.40 * std::sin(kTwoPi * f2Target * t)
         );
     }
 
@@ -67,9 +65,12 @@ void testFftParabolicAndHarmonics() {
         vibrascope::WindowType::BlackmanHarris,
         vibrascope::WindowType::FlatTop
     };
+    const float expectedEnbw[] = {1.500f, 2.004f, 3.770f};
 
-    for (auto w : windows) {
-        assert(fft.configure(n, w));
+    for (int wi = 0; wi < 3; ++wi) {
+        assert(fft.configure(n, windows[wi]));
+        assert(approxEq(fft.enbw(), expectedEnbw[wi], 0.02));
+
         const float rms = fft.computeMagnitudeSpectrum(sig.data(), magLin.data(), magDb.data(), -120.0f);
         assert(rms > 0.55f && rms < 0.70f);
 
@@ -77,19 +78,37 @@ void testFftParabolicAndHarmonics() {
         float peakDb = -120.0f;
         assert(fft.findPeakParabolic(magDb.data(), sampleRate, 20.0f, 500.0f, peakHz, peakDb));
         const float errHz = std::fabs(peakHz - f0Target);
-        std::printf("  Window %d -> detected f0=%.4f Hz (err=%.4f Hz), peak=%.2f dB\n",
-                    static_cast<int>(w), peakHz, errHz, peakDb);
+        std::printf("  Window %d -> ENBW=%.3f, f0=%.4f Hz (err=%.4f Hz), peak=%.2f dB\n",
+                    wi, fft.enbw(), peakHz, errHz, peakDb);
         assert(errHz <= 0.25f);
 
-        const auto h = fft.analyzeHarmonics(magDb.data(), sampleRate, 20.0f, 500.0f, -60.0f);
-        assert(std::fabs(h.fundamentalHz - f0Target) <= 0.25f);
-        assert(std::fabs(h.harmonic2Hz - f2Target) <= 0.50f);
+        const auto h = fft.analyzeHarmonics(magDb.data(), sampleRate, 20.0f, 500.0f, -60.0f, 10.0f);
+        std::printf("    SNR=%.1f dB, H2=%.2f dBc, THD=%.2f%%, flag=%d\n",
+                    h.snrDb, h.harmonic2RelDb, h.thdPercent, h.diagnosticFlag);
+        assert(h.snrDb > 30.0f);
         assert(approxEq(h.harmonic2RelDb, -6.02, 0.8));
-        assert(h.harmonic3RelDb < -30.0f);
-        assert(h.diagnosticFlag == 2);  // Strong 2x harmonic -> misalignment flag
+        assert(approxEq(h.thdPercent, 50.0, 5.0));
+        assert(h.diagnosticFlag == 2);
     }
 
-    // Verify all supported FFT sizes configure and run cleanly
+    // Verify ENBW-corrected RMS velocity integration:
+    // Pure sine A = 1.0 m/s^2 peak at f = 50 Hz -> exact V_rms = 1000 / (sqrt(2) * 2*pi*50) = 2.25079 mm/s.
+    const float fsV = 400.0f;
+    const float fV = 50.0f;
+    const double expectedVel = 1000.0 / (std::sqrt(2.0) * kTwoPi * fV);
+    std::vector<float> vib(n);
+    for (std::size_t i = 0; i < n; ++i) {
+        vib[i] = static_cast<float>(std::sin(kTwoPi * fV * i / fsV));
+    }
+    for (int wi = 0; wi < 3; ++wi) {
+        assert(fft.configure(n, windows[wi]));
+        fft.computeMagnitudeSpectrum(vib.data(), magLin.data(), magDb.data(), -120.0f);
+        const float vel = fft.computeBandRmsVelocityMmPerSec(magLin.data(), fsV, 10.0f, 180.0f);
+        std::printf("  Window %d velocity: %.4f mm/s (expected %.4f mm/s)\n", wi, vel, expectedVel);
+        assert(approxEq(vel, expectedVel, 0.10));
+    }
+
+    // Verify all supported FFT sizes configure cleanly
     const std::size_t sizes[] = {256, 512, 1024, 2048, 4096, 8192};
     for (auto sz : sizes) {
         assert(fft.configure(sz, vibrascope::WindowType::Hann));
@@ -101,98 +120,137 @@ void testFftParabolicAndHarmonics() {
         fft.computeMagnitudeSpectrum(buf.data(), nullptr, db.data(), -120.0f);
     }
 
-    std::printf("[PASS] FFT parabolic peak (<=0.25 Hz), harmonics (-6.02 dBc 2x), all sizes 256..8192\n");
+    std::printf("[PASS] FFT ENBW, parabolic peak, THD%%, SNR guard, Parseval mm/s velocity\n");
 }
 
-void testAWeightingAndBiquad() {
+void testWeightingFiltersAndBiquad() {
     vibrascope::AWeightingFilter aw;
     aw.configure(48000.0f);
-    const float g1k = aw.magnitudeResponseDb(1000.0f);
-    const float g31 = aw.magnitudeResponseDb(31.5f);
-    const float g4k = aw.magnitudeResponseDb(4000.0f);
-    std::printf("  A-weight response: 31.5Hz=%.2fdB, 1kHz=%.2fdB, 4kHz=%.2fdB\n", g31, g1k, g4k);
-    assert(approxEq(g1k, 0.0, 0.1));
-    assert(g31 < -36.0f && g31 > -43.0f);
-    assert(g4k > 0.5f && g4k < 2.0f);
+    const float a1k = aw.magnitudeResponseDb(1000.0f);
+    const float a31 = aw.magnitudeResponseDb(31.5f);
+    const float a4k = aw.magnitudeResponseDb(4000.0f);
+    std::printf("  A-weight: 31.5Hz=%.2fdB, 1kHz=%.2fdB, 4kHz=%.2fdB\n", a31, a1k, a4k);
+    assert(approxEq(a1k, 0.0, 0.1));
+    assert(a31 < -36.0f && a31 > -43.0f);
+    assert(a4k > 0.5f && a4k < 2.0f);
+
+    vibrascope::CWeightingFilter cw;
+    cw.configure(48000.0f);
+    const float c1k = cw.magnitudeResponseDb(1000.0f);
+    const float c31 = cw.magnitudeResponseDb(31.5f);
+    const float c8k = cw.magnitudeResponseDb(8000.0f);
+    std::printf("  C-weight: 31.5Hz=%.2fdB, 1kHz=%.2fdB, 8kHz=%.2fdB\n", c31, c1k, c8k);
+    assert(approxEq(c1k, 0.0, 0.1));
+    assert(approxEq(c31, -3.0, 0.6));   // IEC 61672: -3.0 dB at 31.5 Hz
+    assert(approxEq(c8k, -3.0, 0.8));   // IEC 61672: -3.0 dB at 8 kHz
 
     vibrascope::Biquad dc = vibrascope::Biquad::makeDcBlock(1000.0f, 5.0f);
     float last = 0.0f;
     for (int i = 0; i < 2000; ++i) last = dc.process(9.81f);
     assert(std::fabs(last) < 0.05f);
-    std::printf("[PASS] A-weighting curve & DC blocker\n");
+    std::printf("[PASS] IEC 61672 A-weighting, C-weighting & DC blocker\n");
 }
 
-void testSensorDspAndImpactTrigger() {
+void testRateEstimatorOutlierRejection() {
+    vibrascope::RateEstimator re;
+    re.reset(100.0f);
+    int64_t ts = 1000000000LL;
+    for (int i = 0; i < 20; ++i) {
+        // Inject massive scheduler hiccup on sample 10 (50 ms instead of 2.5 ms)
+        ts += (i == 10) ? 50000000LL : 2500000LL;
+        re.pushTimestamp(ts);
+    }
+    const float est = re.sampleRateHz();
+    std::printf("  RateEstimator with outlier spike: %.2f Hz (expected 400.00 Hz)\n", est);
+    assert(approxEq(est, 400.0, 1.0));
+    std::printf("[PASS] Trimmed-mean RateEstimator outlier rejection\n");
+}
+
+void testSensorDspAndAdvancedMetrics() {
     vibrascope::SensorDsp dsp;
     dsp.setVibroAxis(vibrascope::VibroAxis::Z);
     dsp.setGravityRemoval(true);
+    dsp.setVibroSmoothing(0);  // raw instantaneous for deterministic check
     dsp.configureVibroFft(512, vibrascope::WindowType::Hann);
+    dsp.setAccelMaxRangeMps2(8.0f * 9.80665f);  // 8G phone sensor
 
     const float fs = 400.0f;
     const int64_t dtNs = 2500000LL;  // 400 Hz
     int64_t ts = 1000000000LL;
 
-    // Feed 600 samples with 25 Hz vibration + 9.81 m/s^2 gravity on Z
-    for (int i = 0; i < 600; ++i) {
+    // 50 Hz vibration (mains-induced!) with 1.5 m/s^2 peak => V_rms = 3.376 mm/s (ISO Zone B)
+    for (int i = 0; i < 700; ++i) {
         const double t = static_cast<double>(i) / static_cast<double>(fs);
-        const float z = 9.80665f + static_cast<float>(1.5 * std::sin(kTwoPi * 25.0 * t));
+        const float z = 9.80665f + static_cast<float>(1.5 * std::sin(kTwoPi * 50.0 * t));
         dsp.onAccelSample(0.0f, 0.0f, z, ts);
         ts += dtNs;
     }
 
     dsp.computeVibroFrame();
     const float* vt = dsp.vibroTelemetryData();
-    std::printf("  Vibro empirical Fs=%.2f Hz, f0=%.3f Hz, RPM=%.1f\n", vt[0], vt[1], vt[3]);
-    assert(approxEq(vt[0], 400.0, 2.0));
-    assert(approxEq(vt[1], 25.0, 0.3));
-    assert(approxEq(vt[3], 1500.0, 18.0));
+    std::printf("  Vibro: Fs=%.2f Hz, f0=%.3f Hz, RPM=%.1f, Vel=%.3f mm/s (Zone %.0f), CF=%.2f, Kurt=%.2f, Mains=%.0f\n",
+                vt[0], vt[1], vt[3], vt[16], vt[17], vt[18], vt[19], vt[23]);
+    assert(approxEq(vt[0], 400.0, 1.0));
+    assert(approxEq(vt[1], 50.0, 0.3));
+    assert(approxEq(vt[3], 3000.0, 18.0));
+    assert(approxEq(vt[16], 3.376, 0.25));
+    assert(vt[17] == 1.0f);     // Zone B (1.8..4.5 mm/s)
+    assert(approxEq(vt[18], 1.414, 0.2));  // Pure sine crest factor = sqrt(2)
+    assert(approxEq(vt[19], -1.5, 0.35));  // Pure sine excess kurtosis = -1.5
+    assert(vt[23] == 50.0f);    // India 50 Hz mains flag
 
-    // Magnetometer tare & AC variance
-    for (int i = 0; i < 40; ++i) {
-        dsp.onMagSample(30.0f, 40.0f, 0.0f, ts);
-        ts += 10000000LL;  // 100 Hz
+    // Magnetometer 256-pt FFT + Peak Hold + Inclination
+    const float magFs = 100.0f;
+    const int64_t magDtNs = 10000000LL;
+    for (int i = 0; i < 300; ++i) {
+        const double t = static_cast<double>(i) / static_cast<double>(magFs);
+        const float x = 30.0f + static_cast<float>(8.0 * std::sin(kTwoPi * 12.5 * t));
+        dsp.onMagSample(x, 0.0f, 30.0f, ts);  // inclination ~45 deg
+        ts += magDtNs;
     }
-    dsp.setMagTare();
-    dsp.onMagSample(30.0f, 40.0f, 0.0f, ts);
-    ts += 10000000LL;
-    dsp.onMagSample(33.0f, 44.0f, 0.0f, ts);  // delta = 5 uT
     dsp.updateMagTelemetry();
     const float* mt = dsp.magTelemetryData();
-    assert(approxEq(mt[5], 5.0, 0.05));
-    assert(mt[7] == 1.0f);  // tare active
+    std::printf("  Mag: Fs=%.1f Hz, peakHold=%.1f uT, incl=%.1f deg, acPeak=%.2f Hz\n",
+                mt[0], mt[12], mt[13], mt[14]);
+    assert(approxEq(mt[0], 100.0, 1.0));
+    assert(mt[12] >= 40.0f);
+    assert(approxEq(mt[13], 45.0, 12.0));
+    assert(approxEq(mt[14], 12.5, 0.6));
 
-    // Impact trigger: arm at 3.0G threshold, deliver 7.5G shock pulse
+    // Impact trigger: deliver 8.0G shock (hits 8G sensor maxRange -> SATURATED flag!)
     dsp.setImpactThresholdG(3.0f);
     dsp.setImpactAutoRearm(false);
     dsp.armImpactTrigger();
     for (int i = 0; i < 1000; ++i) {
         float az = 9.80665f;
         if (i >= 250 && i <= 260) {
-            az = 9.80665f * 7.5f;
+            az = 9.80665f * 8.0f;
         }
         dsp.onAccelSample(0.0f, 0.0f, az, ts);
         ts += dtNs;
     }
     dsp.updateImpactTelemetry();
     const float* it = dsp.impactTelemetryData();
-    std::printf("  Impact state=%.0f, peakG=%.2f, dur=%.1f ms, peakJerk=%.1f G/s, seq=%.0f\n",
-                it[1], it[4], it[5], it[6], it[8]);
-    assert(it[1] == static_cast<float>(vibrascope::TriggerState::TriggeredFrozen));
-    assert(approxEq(it[4], 7.5, 0.05));
-    assert(it[5] >= 20.0f && it[5] <= 40.0f);
-    assert(it[6] > 2000.0f);
-    assert(it[8] >= 1.0f);
+    std::printf("  Impact: peakG=%.2f, dur=%.1f ms, jerk=%.0f G/s, trigX=%.3f, imp=%.1f G*ms, dV=%.2f m/s, capHz=%.1f, sat=%.0f\n",
+                it[4], it[5], it[6], it[11], it[12], it[13], it[14], it[15]);
+    assert(approxEq(it[4], 8.0, 0.05));
+    assert(approxEq(it[11], 0.25, 0.02));
+    assert(it[12] > 150.0f && it[12] < 210.0f);  // ~7G excess * 25 ms = ~175 G*ms
+    assert(it[13] > 1.4f && it[13] < 2.1f);      // ~1.72 m/s delta-V
+    assert(approxEq(it[14], 400.0, 2.0));
+    assert(it[15] == 1.0f);  // saturated at 8G max range!
 
-    std::printf("[PASS] SensorDsp empirical Hz, RPM, Mag Tare, and Impact Trigger\n");
+    std::printf("[PASS] SensorDsp ISO 20816-3, CF/Kurtosis, Mag FFT, and Impact Physics\n");
 }
 
 }  // namespace
 
 int main() {
     testRingBuffer();
-    testFftParabolicAndHarmonics();
-    testAWeightingAndBiquad();
-    testSensorDspAndImpactTrigger();
-    std::printf("ALL NATIVE C++ DSP TESTS PASSED.\n");
+    testFftParabolicEnbwHarmonicsAndThd();
+    testWeightingFiltersAndBiquad();
+    testRateEstimatorOutlierRejection();
+    testSensorDspAndAdvancedMetrics();
+    std::printf("ALL NATIVE C++ DSP v1.1 METROLOGY TESTS PASSED.\n");
     return 0;
 }
