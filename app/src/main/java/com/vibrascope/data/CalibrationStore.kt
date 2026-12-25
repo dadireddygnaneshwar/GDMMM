@@ -38,7 +38,14 @@ class SharedPrefsStorage(context: Context) : KeyValueStorage {
 class CalibrationStore(private val storage: KeyValueStorage) {
     var splOffsetDb: Float
         get() = storage.getFloat(KEY_SPL_OFFSET_DB, DEFAULT_SPL_OFFSET_DB).coerceIn(40f, 150f)
-        set(value) = storage.putFloat(KEY_SPL_OFFSET_DB, value.coerceIn(40f, 150f))
+        set(value) {
+            storage.putFloat(KEY_SPL_OFFSET_DB, value.coerceIn(40f, 150f))
+            storage.putBoolean(KEY_SPL_CALIBRATED, true)
+        }
+
+    var isSplCalibrated: Boolean
+        get() = storage.getBoolean(KEY_SPL_CALIBRATED, false)
+        set(value) = storage.putBoolean(KEY_SPL_CALIBRATED, value)
 
     var weightingMode: WeightingMode
         get() = WeightingMode.fromNative(storage.getInt(KEY_WEIGHTING_MODE, WeightingMode.A.nativeId))
@@ -54,6 +61,7 @@ class CalibrationStore(private val storage: KeyValueStorage) {
 
     companion object {
         const val KEY_SPL_OFFSET_DB = "spl_offset_db"
+        const val KEY_SPL_CALIBRATED = "spl_calibrated"
         const val KEY_WEIGHTING_MODE = "weighting_mode"
         const val KEY_GRAVITY_REMOVAL = "gravity_removal"
         const val KEY_IMPACT_THRESHOLD_G = "impact_threshold_g"

@@ -118,10 +118,10 @@ private:
     std::atomic<int32_t> vibro_window_{static_cast<int32_t>(WindowType::Hann)};
     std::atomic<int32_t> vibro_smoothing_{1};
     std::atomic<bool> vibro_reconfig_pending_{true};
-    std::atomic<float> accel_max_range_g_{16.0f};
+    std::atomic<float> accel_max_range_g_{0.0f};
 
     RateEstimator accel_rate_;
-    float grav_x_ = 0.0f, grav_y_ = 0.0f, grav_z_ = 0.0f, grav_mag_ = kGravity;
+    float grav_x_ = 0.0f, grav_y_ = 0.0f, grav_z_ = 0.0f, grav_mag_ = 0.0f;
     bool grav_init_ = false;
 
     SpscRingBuffer<float, kVibroRingCapacity> vibro_ring_;
@@ -138,20 +138,26 @@ private:
     RateEstimator gyro_rate_;
     std::atomic<float> gyro_x_{0.0f}, gyro_y_{0.0f}, gyro_z_{0.0f};
 
-    // Magnetometer state
+    // Magnetometer state (3-axis signed delta ring avoids full-wave rectification doubling)
+    struct MagVec {
+        float dx;
+        float dy;
+        float dz;
+    };
     RateEstimator mag_rate_;
     std::atomic<float> mag_x_{0.0f}, mag_y_{0.0f}, mag_z_{0.0f};
     std::atomic<float> mag_tare_x_{0.0f}, mag_tare_y_{0.0f}, mag_tare_z_{0.0f};
     std::atomic<bool> mag_tare_active_{false};
     std::atomic<bool> mag_tare_request_{false};
     std::atomic<bool> mag_peak_reset_req_{false};
-    float mag_peak_delta_ut_ = 0.0f;
-    float mag_ring_[kMagTraceSize]{};
-    std::size_t mag_write_idx_ = 0;
-    std::size_t mag_count_ = 0;
+    std::atomic<float> mag_peak_delta_ut_{0.0f};
+    MagVec mag_ring_[kMagTraceSize]{};
+    std::atomic<std::size_t> mag_write_idx_{0};
+    std::atomic<std::size_t> mag_count_{0};
     float mag_trace_[kMagTraceSize]{};
-    float mag_fft_input_[kMagTraceSize]{};
-    float mag_fft_lin_[kMagFftBins]{};
+    float mag_axis_buf_[kMagTraceSize]{};
+    float mag_fft_lin_tmp_[kMagFftBins]{};
+    float mag_fft_power_[kMagFftBins]{};
     float mag_fft_db_[kMagFftBins]{};
     float mag_telemetry_[kMagTelemetrySize]{};
     FftEngine mag_fft_;
@@ -176,11 +182,11 @@ private:
     std::size_t trigger_pre_count_ = 50;
     std::size_t trigger_ring_index_ = 0;
 
-    std::atomic<float> impact_live_g_{1.0f};
+    std::atomic<float> impact_live_g_{0.0f};
     std::atomic<float> impact_peak_g_{0.0f};
     std::atomic<float> impact_duration_ms_{0.0f};
     std::atomic<float> impact_peak_jerk_{0.0f};
-    std::atomic<float> impact_window_ms_{2000.0f};
+    std::atomic<float> impact_window_ms_{0.0f};
     std::atomic<float> impact_trigger_norm_x_{0.25f};
     std::atomic<float> impact_impulse_gms_{0.0f};
     std::atomic<float> impact_delta_v_mps_{0.0f};

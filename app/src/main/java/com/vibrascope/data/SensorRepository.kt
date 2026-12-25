@@ -27,7 +27,11 @@ data class SensorConfig(
     val impactArmed: Boolean = true,
     val fluxGeigerHaptics: Boolean = false,
     val fluxShowSpectrum: Boolean = false,
-    val sensorsActive: Boolean = false
+    val sensorsActive: Boolean = false,
+    val hasAccel: Boolean = true,
+    val hasGyro: Boolean = true,
+    val hasMag: Boolean = true,
+    val accelMaxRangeG: Float = 16f
 )
 
 class SensorRepository(
@@ -45,11 +49,17 @@ class SensorRepository(
         accelSensor?.type == Sensor.TYPE_ACCELEROMETER_UNCALIBRATED
     private val gyroSensor: Sensor? = sensorManager.getDefaultSensor(Sensor.TYPE_GYROSCOPE)
     private val magSensor: Sensor? = sensorManager.getDefaultSensor(Sensor.TYPE_MAGNETIC_FIELD)
+    private val realMaxRangeG: Float =
+        ((accelSensor?.maximumRange ?: (16f * 9.80665f)) / 9.80665f).coerceIn(2f, 32f)
 
     private val _config = MutableStateFlow(
         SensorConfig(
             gravityRemoval = calibrationStore.gravityRemovalEnabled,
-            impactThresholdG = calibrationStore.impactThresholdG
+            impactThresholdG = calibrationStore.impactThresholdG.coerceIn(1.5f, (realMaxRangeG - 0.1f).coerceAtLeast(1.5f)),
+            hasAccel = accelSensor != null,
+            hasGyro = gyroSensor != null,
+            hasMag = magSensor != null,
+            accelMaxRangeG = realMaxRangeG
         )
     )
     val config: StateFlow<SensorConfig> = _config.asStateFlow()
@@ -174,7 +184,8 @@ class SensorRepository(
     }
 
     fun setImpactThresholdG(thresholdG: Float) {
-        val clamped = thresholdG.coerceIn(1.5f, 16f)
+        val maxTrig = (realMaxRangeG - 0.1f).coerceIn(1.5f, 16f)
+        val clamped = thresholdG.coerceIn(1.5f, maxTrig)
         calibrationStore.impactThresholdG = clamped
         _config.value = _config.value.copy(impactThresholdG = clamped)
         NativeDspBridge.setImpactThresholdG(clamped)
@@ -245,51 +256,69 @@ class SensorRepository(
     }
 
     fun getHardwareInfoList(): List<SensorHardwareInfo> {
-        val accelHz = vibroTelemetryBuffer.get(0)
+        val accelHz = maxOf(vibroTelemetryBuffer.get(0), impactTelemetryBuffer.get(0))
         val magHz = magTelemetryBuffer.get(0)
         val gyroHz = magTelemetryBuffer.get(8)
-        return buildList {
+        return listOf(
             accelSensor?.let {
-                add(
-                    SensorHardwareInfo(
-                        sensorType = if (accelUncalibrated) "Accelerometer (Uncalibrated)" else "Accelerometer",
-                        name = it.name,
-                        vendor = it.vendor,
-                        maxRange = it.maximumRange,
-                        resolution = it.resolution,
-                        unit = "m/s²",
-                        liveHz = accelHz,
-                        isUncalibrated = accelUncalibrated
-                    )
+                SensorHardwareInfo(
+                    sensorType = if (accelUncalibrated) "Accelerometer (Uncalibrated)" else "Accelerometer",
+                    name = it.name,
+                    vendor = it.vendor,
+                    maxRange = it.maximumRange,
+                    resolution = it.resolution,
+                    unit = "m/s²",
+                    liveHz = accelHz,
+                    isUncalibrated = accelUncalibrated
                 )
-            }
+            } ?: SensorHardwareInfo(
+                sensorType = "Accelerometer",
+                name = "Not present on device",
+                vendor = "-",
+                maxRange = 0f,
+                resolution = 0f,
+                unit = "m/s²",
+                liveHz = 0f
+            ),
             gyroSensor?.let {
-                add(
-                    SensorHardwareInfo(
-                        sensorType = "Gyroscope",
-                        name = it.name,
-                        vendor = it.vendor,
-                        maxRange = it.maximumRange,
-                        resolution = it.resolution,
-                        unit = "rad/s",
-                        liveHz = gyroHz
-                    )
+                SensorHardwareInfo(
+                    sensorType = "Gyroscope",
+                    name = it.name,
+                    vendor = it.vendor,
+                    maxRange = it.maximumRange,
+                    resolution = it.resolution,
+                    unit = "rad/s",
+                    liveHz = gyroHz
                 )
-            }
+            } ?: SensorHardwareInfo(
+                sensorType = "Gyroscope",
+                name = "Not present on device",
+                vendor = "-",
+                maxRange = 0f,
+                resolution = 0f,
+                unit = "rad/s",
+                liveHz = 0f
+            ),
             magSensor?.let {
-                add(
-                    SensorHardwareInfo(
-                        sensorType = "Magnetometer",
-                        name = it.name,
-                        vendor = it.vendor,
-                        maxRange = it.maximumRange,
-                        resolution = it.resolution,
-                        unit = "µT",
-                        liveHz = magHz
-                    )
+                SensorHardwareInfo(
+                    sensorType = "Magnetometer",
+                    name = it.name,
+                    vendor = it.vendor,
+                    maxRange = it.maximumRange,
+                    resolution = it.resolution,
+                    unit = "µT",
+                    liveHz = magHz
                 )
-            }
-        }
+            } ?: SensorHardwareInfo(
+                sensorType = "Magnetometer",
+                name = "Not present on device",
+                vendor = "-",
+                maxRange = 0f,
+                resolution = 0f,
+                unit = "µT",
+                liveHz = 0f
+            )
+        )
     }
 
     private fun triggerGeigerPulse(amplitude: Int) {

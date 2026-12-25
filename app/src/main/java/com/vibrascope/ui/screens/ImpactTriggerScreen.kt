@@ -52,33 +52,41 @@ fun ImpactTriggerScreen(
 ) {
     var crosshairX by remember { mutableStateOf<Float?>(null) }
 
+    val accelFs = telemetry[0]
+    val hasSensor = config.hasAccel && accelFs > 0.5f
     val status = TriggerStatus.fromNative(telemetry[1].toInt())
     val liveG = telemetry[2]
-    val thresholdG = telemetry[3].coerceIn(1.5f, 16f)
+    val maxSliderG = (config.accelMaxRangeG - 0.1f).coerceIn(1.5f, 16f)
+    val thresholdG = telemetry[3].coerceIn(1.5f, maxSliderG)
     val peakG = telemetry[4]
     val durationMs = telemetry[5]
     val peakJerk = telemetry[6]
-    val windowMs = telemetry[7].coerceAtLeast(100f)
+    val windowMs = telemetry[7]
+    val hasCapture = telemetry[9].toInt() > 0 && windowMs > 10f
     val trigNormX = telemetry[11].coerceIn(0.01f, 0.99f)
     val impulseGms = telemetry[12]
     val deltaVMps = telemetry[13]
     val captureHz = telemetry[14]
     val saturated = telemetry[15] > 0.5f
 
-    val statusColor = when (status) {
-        TriggerStatus.ARMED -> VsColors.Green
-        TriggerStatus.CAPTURING -> VsColors.Amber
-        TriggerStatus.FROZEN -> VsColors.Red
-        TriggerStatus.DISARMED -> VsColors.TextMuted
+    val statusColor = when {
+        !config.hasAccel -> VsColors.Red
+        status == TriggerStatus.ARMED -> VsColors.Green
+        status == TriggerStatus.CAPTURING -> VsColors.Amber
+        status == TriggerStatus.FROZEN -> VsColors.Red
+        else -> VsColors.TextMuted
     }
 
-    val plotMaxG = maxOf(thresholdG * 1.4f, peakG * 1.15f, 4f).coerceAtMost(24f)
+    val plotMaxG = maxOf(thresholdG * 1.4f, if (hasCapture) peakG * 1.15f else 0f, 4f).coerceAtMost(config.accelMaxRangeG.coerceAtLeast(4f))
     val preMs = windowMs * trigNormX
 
     val crosshairLabel = crosshairX?.let { norm ->
-        val idx = (norm * (waveG.size - 1)).toInt().coerceIn(0, waveG.size - 1)
-        val tMs = norm * windowMs - preMs
-        String.format(Locale.US, "CURSOR  t = %+.1f ms   %.3f G", tMs, waveG[idx])
+        if (!hasCapture) "NO IMPACT CAPTURED YET"
+        else {
+            val idx = (norm * (waveG.size - 1)).toInt().coerceIn(0, waveG.size - 1)
+            val tMs = norm * windowMs - preMs
+            String.format(Locale.US, "CURSOR  t = %+.1f ms   %.3f G", tMs, waveG[idx])
+        }
     }
 
     Column(
@@ -97,15 +105,19 @@ fun ImpactTriggerScreen(
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Column {
-                Text(String.format(Locale.US, "PRE/POST TRIGGER (CAP %.0f Hz)", captureHz), style = VsText.Label)
+                Text(
+                    if (hasCapture) String.format(Locale.US, "PRE/POST TRIGGER (CAP %.0f Hz)", captureHz)
+                    else String.format(Locale.US, "PRE/POST TRIGGER (MAX %.1f G)", config.accelMaxRangeG),
+                    style = VsText.Label
+                )
                 Row(verticalAlignment = Alignment.Bottom) {
                     Text(
-                        text = if (peakG > 0f) String.format(Locale.US, "%.2f", peakG) else "--.--",
-                        style = VsText.ReadoutLarge.copy(color = if (peakG >= thresholdG) VsColors.Red else VsColors.Cyan, fontSize = 30.sp)
+                        text = if (hasCapture) String.format(Locale.US, "%.2f", peakG) else "--.--",
+                        style = VsText.ReadoutLarge.copy(color = if (hasCapture && peakG >= thresholdG) VsColors.Red else VsColors.Cyan, fontSize = 30.sp)
                     )
                     Spacer(modifier = Modifier.width(6.dp))
                     Text("PEAK G", style = VsText.Chip.copy(color = VsColors.TextSecondary), modifier = Modifier.padding(bottom = 3.dp))
-                    if (saturated) {
+                    if (hasCapture && saturated) {
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
                             text = "CLIPPED!",
@@ -120,7 +132,7 @@ fun ImpactTriggerScreen(
             }
             Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(
-                    text = status.label,
+                    text = if (!config.hasAccel) "NO ACCEL" else status.label,
                     style = VsText.Chip.copy(color = statusColor, fontWeight = FontWeight.Bold),
                     modifier = Modifier
                         .background(statusColor.copy(alpha = 0.16f), RoundedCornerShape(4.dp))
@@ -150,10 +162,10 @@ fun ImpactTriggerScreen(
         Spacer(modifier = Modifier.height(5.dp))
 
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-            MetricCell("DUR", String.format(Locale.US, "%.1f", durationMs), "ms", VsColors.Amber, Modifier.weight(0.95f))
-            MetricCell("JERK", String.format(Locale.US, "%.0f", peakJerk), "G/s", VsColors.Red, Modifier.weight(1.0f))
-            MetricCell("IMP", String.format(Locale.US, "%.0f", impulseGms), "G·ms", VsColors.Cyan, Modifier.weight(1.0f))
-            MetricCell("ΔV", String.format(Locale.US, "%.2f", deltaVMps), "m/s", VsColors.Green, Modifier.weight(0.9f))
+            MetricCell("DUR", if (hasCapture) String.format(Locale.US, "%.1f", durationMs) else "---", "ms", VsColors.Amber, Modifier.weight(0.95f))
+            MetricCell("JERK", if (hasCapture) String.format(Locale.US, "%.0f", peakJerk) else "---", "G/s", VsColors.Red, Modifier.weight(1.0f))
+            MetricCell("IMP", if (hasCapture) String.format(Locale.US, "%.0f", impulseGms) else "---", "G·ms", VsColors.Cyan, Modifier.weight(1.0f))
+            MetricCell("ΔV", if (hasCapture) String.format(Locale.US, "%.2f", deltaVMps) else "---", "m/s", VsColors.Green, Modifier.weight(0.9f))
         }
 
         Spacer(modifier = Modifier.height(5.dp))
@@ -172,15 +184,15 @@ fun ImpactTriggerScreen(
                 modifier = Modifier.width(72.dp)
             )
             Slider(
-                value = config.impactThresholdG,
-                valueRange = 1.5f..16f,
+                value = config.impactThresholdG.coerceIn(1.5f, maxSliderG),
+                valueRange = 1.5f..maxSliderG,
                 onValueChange = onSetThresholdG,
                 colors = SliderDefaults.colors(thumbColor = VsColors.Red, activeTrackColor = VsColors.Red),
                 modifier = Modifier.weight(1f).height(26.dp)
             )
             Text(
-                text = String.format(Locale.US, "%.2fG", liveG),
-                style = VsText.Chip.copy(color = VsColors.Green, fontSize = 10.sp),
+                text = if (hasSensor) String.format(Locale.US, "%.2fG", liveG) else "WAIT",
+                style = VsText.Chip.copy(color = if (hasSensor) VsColors.Green else VsColors.Amber, fontSize = 10.sp),
                 modifier = Modifier.padding(start = 6.dp)
             )
         }
@@ -188,7 +200,11 @@ fun ImpactTriggerScreen(
         Spacer(modifier = Modifier.height(5.dp))
 
         Text(
-            text = crosshairLabel ?: String.format(Locale.US, "SHOCK CURVE (-%.0f to +%.0f ms) · Drag for (t, G)", preMs, windowMs - preMs),
+            text = crosshairLabel ?: if (hasCapture) {
+                String.format(Locale.US, "SHOCK CURVE (-%.0f to +%.0f ms) · Drag for (t, G)", preMs, windowMs - preMs)
+            } else {
+                String.format(Locale.US, "WAITING FOR IMPACT >= %.1fG (real hardware range %.1fG)", config.impactThresholdG, config.accelMaxRangeG)
+            },
             style = VsText.Chip.copy(color = if (crosshairLabel != null) VsColors.Amber else VsColors.TextMuted, fontSize = 10.sp)
         )
         Spacer(modifier = Modifier.height(3.dp))
@@ -201,9 +217,9 @@ fun ImpactTriggerScreen(
             traceColor = VsColors.Cyan,
             frameTick = frameTick,
             thresholdValue = thresholdG,
-            triggerMarkerNormX = trigNormX,
+            triggerMarkerNormX = if (hasCapture) trigNormX else null,
             baselineValue = 1.0f,
-            crosshairNormX = crosshairX,
+            crosshairNormX = if (hasCapture) crosshairX else null,
             onCrosshairChange = { crosshairX = it },
             modifier = Modifier
                 .fillMaxWidth()

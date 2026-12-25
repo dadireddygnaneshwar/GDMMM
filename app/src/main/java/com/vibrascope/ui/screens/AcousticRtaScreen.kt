@@ -84,7 +84,9 @@ fun AcousticRtaScreen(
     var genExpanded by remember { mutableStateOf(false) }
     var showCalDialog by remember { mutableStateOf(false) }
 
-    val sr = telemetry[0].coerceAtLeast(8000f)
+    val rawSr = telemetry[0]
+    val micLive = telemetry[10] > 0.5f && rawSr >= 1000f
+    val sr = rawSr.coerceAtLeast(8000f)
     val dbfs = telemetry[1]
     val splDb = telemetry[2]
     val peakFreqHz = telemetry[5]
@@ -97,26 +99,31 @@ fun AcousticRtaScreen(
     val leqSpl = telemetry[16]
     val crestDb = telemetry[17]
     val thdPct = telemetry[18]
-    val pitchText = MusicalNoteHelper.formatPitch(peakFreqHz)
+    val pitchText = if (micLive) MusicalNoteHelper.formatPitch(peakFreqHz) else "---"
 
     val minHz = 20f
     val maxHz = 20000f
+    val calLabel = if (config.isSplCalibrated) "CAL" else "EST"
     val crosshairLabel = crosshairX?.let { norm ->
-        val freq = exp(ln(minHz) + norm * (ln(maxHz) - ln(minHz)))
-        val binWidth = sr / fftSize
-        val k = (freq / binWidth).toInt().coerceIn(0, binCount - 1)
-        String.format(
-            Locale.US,
-            "CURSOR  %.1f Hz (%s)  %.1f dBFS  (%.1f %s)",
-            freq,
-            MusicalNoteHelper.formatPitch(freq),
-            magDb[k],
-            magDb[k] + config.splOffsetDb,
-            config.weightingMode.unit
-        )
+        if (!micLive) "WAITING FOR LIVE MICROPHONE STREAM..."
+        else {
+            val freq = exp(ln(minHz) + norm * (ln(maxHz) - ln(minHz)))
+            val binWidth = sr / fftSize
+            val k = (freq / binWidth).toInt().coerceIn(0, binCount - 1)
+            String.format(
+                Locale.US,
+                "CURSOR  %.1f Hz (%s)  %.1f dBFS  (%.1f %s)",
+                freq,
+                MusicalNoteHelper.formatPitch(freq),
+                magDb[k],
+                magDb[k] + config.splOffsetDb,
+                config.weightingMode.unit
+            )
+        }
     }
 
     val splColor = when {
+        !micLive -> VsColors.TextMuted
         splDb >= 95f -> VsColors.Red
         splDb >= 80f -> VsColors.Amber
         else -> VsColors.Green
@@ -160,17 +167,23 @@ fun AcousticRtaScreen(
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Column {
-                Text("SOUND PRESSURE (${config.weightingMode.unit} FAST)", style = VsText.Label)
+                Text("SOUND PRESSURE (${config.weightingMode.unit} FAST · $calLabel)", style = VsText.Label)
                 Row(verticalAlignment = Alignment.Bottom) {
                     Text(
-                        text = String.format(Locale.US, "%.1f", splDb),
+                        text = if (micLive) String.format(Locale.US, "%.1f", splDb) else "---",
                         style = VsText.ReadoutLarge.copy(color = splColor, fontSize = 30.sp)
                     )
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(config.weightingMode.unit, style = VsText.Chip.copy(color = VsColors.TextSecondary), modifier = Modifier.padding(bottom = 3.dp))
                 }
                 Text(
-                    text = String.format(Locale.US, "SLOW %.1f · Leq %.1f · A %.0f  C %.0f  Z %.0f", slowSpl, leqSpl, dbaFast, dbcFast, dbzFast),
+                    text = if (micLive) {
+                        String.format(Locale.US, "SLOW %.1f · Leq %.1f · A %.0f  C %.0f  Z %.0f", slowSpl, leqSpl, dbaFast, dbcFast, dbzFast)
+                    } else if (!config.hasMicPermission) {
+                        "Grant microphone permission to start"
+                    } else {
+                        "Opening AAudio stream..."
+                    },
                     style = VsText.Chip.copy(color = VsColors.TextMuted, fontSize = 9.5.sp)
                 )
             }
@@ -181,7 +194,7 @@ fun AcousticRtaScreen(
                     }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    CompactChip("CAL", false, VsColors.Amber) { showCalDialog = true }
+                    CompactChip(if (config.isSplCalibrated) "CAL ✓" else "CAL", config.isSplCalibrated, VsColors.Amber) { showCalDialog = true }
                     CompactChip("RST Leq", false, VsColors.TextSecondary, onClick = onResetLeq)
                 }
             }
@@ -190,10 +203,10 @@ fun AcousticRtaScreen(
         Spacer(modifier = Modifier.height(5.dp))
 
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-            MetricCell("PEAK", if (peakFreqHz > 0f) String.format(Locale.US, "%.1f", peakFreqHz) else "---", "Hz", VsColors.Cyan, Modifier.weight(1.05f))
+            MetricCell("PEAK", if (micLive && peakFreqHz > 0f) String.format(Locale.US, "%.1f", peakFreqHz) else "---", "Hz", VsColors.Cyan, Modifier.weight(1.05f))
             MetricCell("NOTE", pitchText, "", VsColors.Amber, Modifier.weight(1.0f))
-            MetricCell("THD", String.format(Locale.US, "%.1f", thdPct), "%", VsColors.TextPrimary, Modifier.weight(0.75f))
-            MetricCell("CREST", String.format(Locale.US, "%.1f", crestDb), "dB", VsColors.TextSecondary, Modifier.weight(0.85f))
+            MetricCell("THD", if (micLive && peakFreqHz > 0f) String.format(Locale.US, "%.1f", thdPct) else "---", "%", VsColors.TextPrimary, Modifier.weight(0.75f))
+            MetricCell("CREST", if (micLive) String.format(Locale.US, "%.1f", crestDb) else "---", "dB", VsColors.TextSecondary, Modifier.weight(0.85f))
         }
 
         Spacer(modifier = Modifier.height(5.dp))
@@ -221,7 +234,11 @@ fun AcousticRtaScreen(
         Spacer(modifier = Modifier.height(4.dp))
 
         Text(
-            text = crosshairLabel ?: String.format(Locale.US, "LOG RTA (20 Hz – 20 kHz) · %.1f dBFS · Drag cursor", dbfs),
+            text = crosshairLabel ?: if (micLive) {
+                String.format(Locale.US, "LOG RTA (20 Hz – 20 kHz) · %.1f dBFS · Drag cursor", dbfs)
+            } else {
+                "LOG RTA (20 Hz – 20 kHz) · Mic inactive"
+            },
             style = VsText.Chip.copy(color = if (crosshairLabel != null) VsColors.Amber else VsColors.TextMuted, fontSize = 10.sp)
         )
         Spacer(modifier = Modifier.height(3.dp))

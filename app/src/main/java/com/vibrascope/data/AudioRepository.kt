@@ -16,6 +16,7 @@ data class AudioConfig(
     val showWaterfall: Boolean = false,
     val showScope: Boolean = false,
     val splOffsetDb: Float = CalibrationStore.DEFAULT_SPL_OFFSET_DB,
+    val isSplCalibrated: Boolean = false,
     val genMode: GeneratorMode = GeneratorMode.OFF,
     val genFreqHz: Float = 1000f,
     val genSweepStartHz: Float = 20f,
@@ -31,7 +32,8 @@ class AudioRepository(private val calibrationStore: CalibrationStore) {
     private val _config = MutableStateFlow(
         AudioConfig(
             weightingMode = calibrationStore.weightingMode,
-            splOffsetDb = calibrationStore.splOffsetDb
+            splOffsetDb = calibrationStore.splOffsetDb,
+            isSplCalibrated = calibrationStore.isSplCalibrated
         )
     )
     val config: StateFlow<AudioConfig> = _config.asStateFlow()
@@ -129,7 +131,7 @@ class AudioRepository(private val calibrationStore: CalibrationStore) {
     fun setSplOffsetDb(offsetDb: Float) {
         val clamped = offsetDb.coerceIn(40f, 150f)
         calibrationStore.splOffsetDb = clamped
-        _config.value = _config.value.copy(splOffsetDb = clamped)
+        _config.value = _config.value.copy(splOffsetDb = clamped, isSplCalibrated = true)
         NativeDspBridge.setSplOffsetDb(clamped)
     }
 

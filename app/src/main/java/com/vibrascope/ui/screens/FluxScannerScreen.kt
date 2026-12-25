@@ -51,6 +51,7 @@ fun FluxScannerScreen(
     var crosshairX by remember { mutableStateOf<Float?>(null) }
 
     val magFs = telemetry[0]
+    val hasSignal = config.hasMag && magFs > 0.5f
     val xUt = telemetry[1]
     val yUt = telemetry[2]
     val zUt = telemetry[3]
@@ -71,13 +72,15 @@ fun FluxScannerScreen(
     val plotMax = (maxSample * 1.18f).coerceIn(20f, 2000f)
 
     val anomalyColor = when {
+        !hasSignal -> VsColors.TextMuted
         deltaUt >= 100f -> VsColors.Red
         deltaUt >= 25f -> VsColors.Amber
         else -> VsColors.Cyan
     }
 
-    val acNorm = (acVariance / 18f).coerceIn(0f, 1f)
+    val acNorm = if (hasSignal) (acVariance / 18f).coerceIn(0f, 1f) else 0f
     val acColor = when {
+        !hasSignal -> VsColors.TextMuted
         acVariance >= 8f -> VsColors.Red
         acVariance >= 2.5f -> VsColors.Amber
         else -> VsColors.Green
@@ -85,6 +88,7 @@ fun FluxScannerScreen(
 
     val nyquist = (magFs * 0.5f).coerceAtLeast(10f)
     val mainsNote = when {
+        !config.hasMag -> "No magnetometer hardware detected on this device."
         resolveLevel >= 2 -> String.format(Locale.US, "%.0f Hz sensor: 50/60 Hz AC directly resolvable", magFs)
         resolveLevel == 1 -> String.format(Locale.US, "%.0f Hz sensor: 50 Hz near Nyquist, 60 Hz aliases", magFs)
         magFs > 0f -> String.format(Locale.US, "%.0f Hz sensor: 50 Hz aliases to %.1f Hz / DC", magFs, kotlin.math.abs(50f - kotlin.math.round(50f / magFs) * magFs))
@@ -92,7 +96,8 @@ fun FluxScannerScreen(
     }
 
     val crosshairLabel = crosshairX?.let { norm ->
-        if (config.fluxShowSpectrum) {
+        if (!hasSignal) "WAITING FOR MAGNETOMETER DATA..."
+        else if (config.fluxShowSpectrum) {
             val freq = norm * nyquist
             val k = (norm * (magFftDb.size - 1)).toInt().coerceIn(0, magFftDb.size - 1)
             String.format(Locale.US, "CURSOR  %.2f Hz   %.1f dBµT", freq, magFftDb[k])
@@ -121,14 +126,20 @@ fun FluxScannerScreen(
                 Text(if (isTared) "LOCAL DELTA ANOMALY (TARED)" else "TOTAL FLUX MAGNITUDE", style = VsText.Label)
                 Row(verticalAlignment = Alignment.Bottom) {
                     Text(
-                        text = String.format(Locale.US, "%.1f", deltaUt),
+                        text = if (hasSignal) String.format(Locale.US, "%.1f", deltaUt) else "---",
                         style = VsText.ReadoutLarge.copy(color = anomalyColor, fontSize = 32.sp)
                     )
                     Spacer(modifier = Modifier.width(6.dp))
                     Text("µT", style = VsText.Chip.copy(color = VsColors.TextSecondary), modifier = Modifier.padding(bottom = 3.dp))
                 }
                 Text(
-                    text = String.format(Locale.US, "ABS %.1f µT · PK %.1f µT · DIP %+.0f°", totalUt, peakDeltaUt, inclinationDeg),
+                    text = if (hasSignal) {
+                        String.format(Locale.US, "ABS %.1f µT · PK %.1f µT · DIP %+.0f°", totalUt, peakDeltaUt, inclinationDeg)
+                    } else if (!config.hasMag) {
+                        "Hardware magnetometer absent"
+                    } else {
+                        "Waiting for live magnetic samples..."
+                    },
                     style = VsText.Chip.copy(color = VsColors.Amber, fontSize = 9.5.sp)
                 )
             }
@@ -151,10 +162,10 @@ fun FluxScannerScreen(
         Spacer(modifier = Modifier.height(6.dp))
 
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-            MetricCell("X AXIS", String.format(Locale.US, "%+.1f", xUt), "µT", VsColors.TextPrimary, Modifier.weight(1f))
-            MetricCell("Y AXIS", String.format(Locale.US, "%+.1f", yUt), "µT", VsColors.TextPrimary, Modifier.weight(1f))
-            MetricCell("Z AXIS", String.format(Locale.US, "%+.1f", zUt), "µT", VsColors.TextPrimary, Modifier.weight(1f))
-            MetricCell("AC PK", if (acPeakHz > 0f) String.format(Locale.US, "%.1f", acPeakHz) else "---", "Hz", VsColors.Amber, Modifier.weight(0.95f))
+            MetricCell("X AXIS", if (hasSignal) String.format(Locale.US, "%+.1f", xUt) else "---", "µT", VsColors.TextPrimary, Modifier.weight(1f))
+            MetricCell("Y AXIS", if (hasSignal) String.format(Locale.US, "%+.1f", yUt) else "---", "µT", VsColors.TextPrimary, Modifier.weight(1f))
+            MetricCell("Z AXIS", if (hasSignal) String.format(Locale.US, "%+.1f", zUt) else "---", "µT", VsColors.TextPrimary, Modifier.weight(1f))
+            MetricCell("AC PK", if (hasSignal && acPeakHz > 0f) String.format(Locale.US, "%.1f", acPeakHz) else "---", "Hz", VsColors.Amber, Modifier.weight(0.95f))
         }
 
         Spacer(modifier = Modifier.height(6.dp))
@@ -168,18 +179,20 @@ fun FluxScannerScreen(
                 .padding(horizontal = 10.dp, vertical = 7.dp)
         ) {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text("AC VARIANCE / FIELD FLUCTUATION", style = VsText.Label)
+                Text("AC VECTOR RMS / FLUCTUATION", style = VsText.Label)
                 Text(
-                    text = String.format(
-                        Locale.US,
-                        "%.2f µT RMS (%s)",
-                        acVariance,
-                        when {
-                            acVariance >= 8f -> "STRONG"
-                            acVariance >= 2.5f -> "ELEVATED"
-                            else -> "QUIET"
-                        }
-                    ),
+                    text = if (hasSignal) {
+                        String.format(
+                            Locale.US,
+                            "%.2f µT RMS (%s)",
+                            acVariance,
+                            when {
+                                acVariance >= 8f -> "STRONG"
+                                acVariance >= 2.5f -> "ELEVATED"
+                                else -> "QUIET"
+                            }
+                        )
+                    } else "---",
                     style = VsText.Chip.copy(color = acColor, fontWeight = FontWeight.Bold)
                 )
             }
@@ -212,7 +225,7 @@ fun FluxScannerScreen(
         ) {
             Text(
                 text = crosshairLabel ?: if (config.fluxShowSpectrum) {
-                    String.format(Locale.US, "MAG FFT SPECTRUM (0 – %.1f Hz)", nyquist)
+                    String.format(Locale.US, "3-AXIS MAG PSD (0 – %.1f Hz)", nyquist)
                 } else {
                     String.format(Locale.US, "ROLLING FLUX TRACE (0 – %.0f µT)", plotMax)
                 },
@@ -258,7 +271,7 @@ fun FluxScannerScreen(
                 maxValue = plotMax,
                 traceColor = anomalyColor,
                 frameTick = frameTick,
-                baselineValue = if (isTared) 0f else 48f,
+                baselineValue = if (isTared) 0f else null,
                 crosshairNormX = crosshairX,
                 onCrosshairChange = { crosshairX = it },
                 modifier = Modifier

@@ -149,6 +149,7 @@ private:
 
     float history_buf_[kMaxFftSize]{};  // chronological sliding buffer of DC-blocked samples
     std::size_t history_write_ = 0;
+    std::size_t history_filled_ = 0;
     float drain_chunk_[512]{};
 
     float fast_coeff_ = 0.000167f;
@@ -167,6 +168,7 @@ private:
 
     float linear_block_[kMaxFftSize]{};
     float mag_lin_[kMaxBins]{};
+    float raw_mag_db_[kMaxBins]{};
     float mag_db_[kMaxBins]{};
     float display_db_[kMaxBins]{};
     bool smooth_init_ = false;

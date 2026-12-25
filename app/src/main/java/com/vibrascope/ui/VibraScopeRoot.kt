@@ -208,10 +208,27 @@ fun VibraScopeRoot(
     }
 
     val liveHzText = when (selectedTab) {
-        InstrumentTab.VIBRO -> String.format(Locale.US, "ACCEL %.1f Hz · %s · v1.1", vibroTelemetry[0], sensorConfig.vibroAxis.label)
-        InstrumentTab.ACOUSTIC -> String.format(Locale.US, "AAUDIO %.0f Hz · %s", audioTelemetry[0], if (audioConfig.isMicRunning) "LIVE" else "WAIT")
-        InstrumentTab.FLUX -> String.format(Locale.US, "MAG %.1f Hz · OFFLINE", magTelemetry[0])
-        InstrumentTab.IMPACT -> String.format(Locale.US, "ACCEL %.1f Hz · %.1fG TRIG", impactTelemetry[0], sensorConfig.impactThresholdG)
+        InstrumentTab.VIBRO -> when {
+            !sensorConfig.hasAccel -> "NO ACCELEROMETER"
+            vibroTelemetry[0] > 0.5f -> String.format(Locale.US, "ACCEL %.1f Hz · %s", vibroTelemetry[0], sensorConfig.vibroAxis.label)
+            else -> "ACCEL WAITING"
+        }
+        InstrumentTab.ACOUSTIC -> when {
+            !audioConfig.hasMicPermission -> "MIC PERM NEEDED"
+            audioTelemetry[10] > 0.5f && audioTelemetry[0] > 1000f -> String.format(Locale.US, "AAUDIO %.0f Hz · LIVE", audioTelemetry[0])
+            audioConfig.isMicRunning -> "AAUDIO WARMING UP"
+            else -> "AAUDIO STOPPED"
+        }
+        InstrumentTab.FLUX -> when {
+            !sensorConfig.hasMag -> "NO MAGNETOMETER"
+            magTelemetry[0] > 0.5f -> String.format(Locale.US, "MAG %.1f Hz · OFFLINE", magTelemetry[0])
+            else -> "MAG WAITING"
+        }
+        InstrumentTab.IMPACT -> when {
+            !sensorConfig.hasAccel -> "NO ACCELEROMETER"
+            impactTelemetry[0] > 0.5f -> String.format(Locale.US, "ACCEL %.1f Hz · %.1fG TRIG", impactTelemetry[0], sensorConfig.impactThresholdG)
+            else -> "ACCEL WAITING"
+        }
     }
 
     Column(
@@ -309,7 +326,8 @@ fun VibraScopeRoot(
     if (showSensorInfo) {
         SensorInfoSheet(
             sensors = sensorRepo.getHardwareInfoList(),
-            audioSampleRateHz = audioTelemetry[0].coerceAtLeast(48000f),
+            audioSampleRateHz = audioTelemetry[0],
+            audioRunning = audioTelemetry[10] > 0.5f,
             onDismiss = { showSensorInfo = false }
         )
     }

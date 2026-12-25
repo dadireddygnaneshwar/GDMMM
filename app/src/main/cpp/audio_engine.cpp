@@ -52,12 +52,14 @@ bool AudioEngine::startInput() noexcept {
     input_ring_.reset();
     std::memset(history_buf_, 0, sizeof(history_buf_));
     history_write_ = 0;
+    history_filled_ = 0;
     fast_ms_z_ = fast_ms_a_ = fast_ms_c_ = kMinMeanSq;
     slow_ms_z_ = slow_ms_a_ = slow_ms_c_ = kMinMeanSq;
     leq_sum_z_ = leq_sum_a_ = leq_sum_c_ = 0.0;
     leq_count_ = 0;
     peak_dbfs_ = -96.0f;
     smooth_init_ = false;
+    std::fill_n(raw_mag_db_, kMaxBins, -100.0f);
 
     AAudioStreamBuilder* builder = nullptr;
     aaudio_result_t res = AAudio_createStreamBuilder(&builder);
@@ -408,6 +410,9 @@ void AudioEngine::drainInputRingContinuous() noexcept {
 
             history_buf_[history_write_] = z;
             history_write_ = (history_write_ + 1) % kMaxFftSize;
+            if (history_filled_ < kMaxFftSize) {
+                ++history_filled_;
+            }
         }
     }
 }
@@ -433,7 +438,6 @@ void AudioEngine::computeOneThirdOctaveBands(float sampleRate, std::size_t fftSi
             continue;
         }
 
-        // Exact ENBW-corrected broadband Parseval RMS power sum across FFT bins.
         double powerSum = 0.0;
         for (std::size_t k = kStart; k <= kEnd; ++k) {
             const float m = mag_lin_[k];
@@ -468,58 +472,87 @@ void AudioEngine::computeAudioFrame() noexcept {
         leq_count_ = 0;
     }
 
-    // Drain all newly arrived samples continuously through DC-block + A/C filters (zero transients!).
     drainInputRingContinuous();
 
+    const bool running = input_running_.load(std::memory_order_relaxed);
     const std::size_t n = fft_.fftSize();
-    const float sr = input_sample_rate_.load(std::memory_order_relaxed);
+    const std::size_t bins = fft_.numBins();
+    const float sr = running ? input_sample_rate_.load(std::memory_order_relaxed) : 0.0f;
     const auto wMode = static_cast<WeightingMode>(weighting_mode_.load(std::memory_order_relaxed));
 
-    // Extract latest n chronological samples from history ring.
-    const std::size_t startIdx = (history_write_ + kMaxFftSize - n) % kMaxFftSize;
-    const std::size_t firstPart = kMaxFftSize - startIdx;
-    if (n <= firstPart) {
-        std::memcpy(linear_block_, history_buf_ + startIdx, n * sizeof(float));
-    } else {
-        std::memcpy(linear_block_, history_buf_ + startIdx, firstPart * sizeof(float));
-        std::memcpy(linear_block_ + firstPart, history_buf_, (n - firstPart) * sizeof(float));
+    // Honestly output empty/waiting telemetry when stream is stopped or warming up.
+    if (!running || history_filled_ < 64 || sr < 1000.0f) {
+        std::fill_n(display_db_, bins, -100.0f);
+        std::fill_n(peak_hold_db_, bins, -100.0f);
+        std::fill_n(octave_db_, kOneThirdOctaveBands, -100.0f);
+        std::memset(wave_out_, 0, sizeof(wave_out_));
+        std::memset(telemetry_, 0, sizeof(telemetry_));
+        telemetry_[0] = sr;
+        telemetry_[1] = -100.0f;
+        telemetry_[7] = static_cast<float>(bins);
+        telemetry_[8] = static_cast<float>(n);
+        telemetry_[9] = static_cast<float>(wMode);
+        telemetry_[10] = running ? 1.0f : 0.0f;
+        telemetry_[11] = output_running_.load(std::memory_order_relaxed) ? 1.0f : 0.0f;
+        return;
     }
 
-    // Waveform display output + Crest Factor (peak / RMS in dB).
-    const std::size_t waveCopy = std::min(kWaveSamples, n);
+    const std::size_t validCount = std::min(n, history_filled_);
+    std::memset(linear_block_, 0, n * sizeof(float));
+    const std::size_t startIdx = (history_write_ + kMaxFftSize - validCount) % kMaxFftSize;
+    const std::size_t firstPart = kMaxFftSize - startIdx;
+    float* dst = linear_block_ + (n - validCount);
+    if (validCount <= firstPart) {
+        std::memcpy(dst, history_buf_ + startIdx, validCount * sizeof(float));
+    } else {
+        std::memcpy(dst, history_buf_ + startIdx, firstPart * sizeof(float));
+        std::memcpy(dst + firstPart, history_buf_, (validCount - firstPart) * sizeof(float));
+    }
+
+    // Waveform display output (latest kWaveSamples).
+    const std::size_t waveCopy = std::min(kWaveSamples, validCount);
     std::memset(wave_out_, 0, sizeof(wave_out_));
     std::memcpy(
         wave_out_ + (kWaveSamples - waveCopy),
         linear_block_ + (n - waveCopy),
         waveCopy * sizeof(float)
     );
+
+    // Exact matched-window Peak and RMS over ALL real validCount samples -> true Crest Factor (dB).
+    const std::size_t validStart = n - validCount;
     float blockPeak = 0.0f;
-    for (std::size_t i = n - waveCopy; i < n; ++i) {
-        const float a = std::fabs(linear_block_[i]);
+    double sumSq = 0.0;
+    for (std::size_t i = validStart; i < n; ++i) {
+        const float s = linear_block_[i];
+        sumSq += static_cast<double>(s) * static_cast<double>(s);
+        const float a = std::fabs(s);
         if (a > blockPeak) blockPeak = a;
     }
-
-    const float blockRmsZ = fft_.computeMagnitudeSpectrum(linear_block_, mag_lin_, mag_db_, -100.0f);
+    const float blockRmsZ = static_cast<float>(std::sqrt(sumSq / static_cast<double>(validCount)));
     const float crestFactorDb =
         (blockRmsZ > 1e-5f) ? (20.0f * std::log10(std::max(blockPeak / blockRmsZ, 1.0f))) : 0.0f;
+
+    fft_.computeMagnitudeSpectrum(linear_block_, mag_lin_, raw_mag_db_, -100.0f);
+
+    // Save unweighted spectrum for physically exact THD%, SNR, and Noise Floor regardless of A/C/Z display!
+    const HarmonicAnalysis ha = fft_.analyzeHarmonics(raw_mag_db_, sr, 20.0f, sr * 0.48f, -92.0f, 8.0f);
 
     // Exact ENBW-corrected 1/3-octave bands (computed from unweighted mag_lin_ + weighting at center freq).
     computeOneThirdOctaveBands(sr, n, wMode);
 
     // Apply visual weighting curve to FFT bins when A or C weighting is selected.
-    const std::size_t bins = fft_.numBins();
+    std::memcpy(mag_db_, raw_mag_db_, bins * sizeof(float));
     const float binWidth = sr / static_cast<float>(n);
     if (wMode == WeightingMode::A) {
         for (std::size_t k = 1; k < bins; ++k) {
-            mag_db_[k] = std::max(-100.0f, mag_db_[k] + a_weight_filter_.magnitudeResponseDb(k * binWidth));
+            mag_db_[k] = std::max(-100.0f, raw_mag_db_[k] + a_weight_filter_.magnitudeResponseDb(k * binWidth));
         }
     } else if (wMode == WeightingMode::C) {
         for (std::size_t k = 1; k < bins; ++k) {
-            mag_db_[k] = std::max(-100.0f, mag_db_[k] + c_weight_filter_.magnitudeResponseDb(k * binWidth));
+            mag_db_[k] = std::max(-100.0f, raw_mag_db_[k] + c_weight_filter_.magnitudeResponseDb(k * binWidth));
         }
     }
 
-    // Optional exponential spectrum smoothing.
     const int32_t smMode = smoothing_mode_.load(std::memory_order_relaxed);
     if (!smooth_init_ || smMode == 0) {
         std::memcpy(display_db_, mag_db_, bins * sizeof(float));
@@ -531,7 +564,6 @@ void AudioEngine::computeAudioFrame() noexcept {
         }
     }
 
-    // Peak Hold trace.
     const int32_t phMode = peak_hold_mode_.load(std::memory_order_relaxed);
     if (phMode == 0) {
         std::memcpy(peak_hold_db_, display_db_, bins * sizeof(float));
@@ -546,8 +578,6 @@ void AudioEngine::computeAudioFrame() noexcept {
             }
         }
     }
-
-    const HarmonicAnalysis ha = fft_.analyzeHarmonics(display_db_, sr, 20.0f, sr * 0.48f, -92.0f, 8.0f);
 
     const float splOffset = spl_offset_db_.load(std::memory_order_relaxed);
     const float dbaFast = meanSqToDbfs(fast_ms_a_) + splOffset;
@@ -587,7 +617,7 @@ void AudioEngine::computeAudioFrame() noexcept {
     telemetry_[7] = static_cast<float>(bins);
     telemetry_[8] = static_cast<float>(n);
     telemetry_[9] = static_cast<float>(wMode);
-    telemetry_[10] = input_running_.load(std::memory_order_relaxed) ? 1.0f : 0.0f;
+    telemetry_[10] = 1.0f;
     telemetry_[11] = output_running_.load(std::memory_order_relaxed) ? 1.0f : 0.0f;
     telemetry_[12] = dbaFast;
     telemetry_[13] = dbcFast;

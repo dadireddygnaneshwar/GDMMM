@@ -24,12 +24,14 @@ class CalibrationStoreTest {
     fun defaultsAndClampingWorkAsExpected() {
         val store = CalibrationStore(InMemoryStorage())
         assertEquals(94.0f, store.splOffsetDb, 0.001f)
+        assertFalse(store.isSplCalibrated)
         assertEquals(WeightingMode.A, store.weightingMode)
         assertTrue(store.gravityRemovalEnabled)
         assertEquals(3.0f, store.impactThresholdG, 0.001f)
 
         store.splOffsetDb = 200f
         assertEquals(150f, store.splOffsetDb, 0.001f)
+        assertTrue(store.isSplCalibrated)
         store.splOffsetDb = 10f
         assertEquals(40f, store.splOffsetDb, 0.001f)
 

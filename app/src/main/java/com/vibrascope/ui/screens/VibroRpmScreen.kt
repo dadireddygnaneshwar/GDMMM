@@ -56,7 +56,9 @@ fun VibroRpmScreen(
 ) {
     var crosshairX by remember { mutableStateOf<Float?>(null) }
 
-    val fs = telemetry[0].coerceAtLeast(10f)
+    val rawFs = telemetry[0]
+    val hasSignal = config.hasAccel && rawFs >= 5f
+    val fs = rawFs.coerceAtLeast(10f)
     val f0 = telemetry[1]
     val rpm = telemetry[3]
     val h2Rel = telemetry[5]
@@ -75,25 +77,31 @@ fun VibroRpmScreen(
     val mainsFlag = telemetry[23].toInt()
     val maxHz = (fs * 0.5f).coerceAtLeast(20f)
 
-    val (diagText, diagColor) = when (diagFlag) {
-        3 -> "BEARING / 3x–4x" to VsColors.Red
-        2 -> "MISALIGN (2x)" to VsColors.Amber
-        1 -> "UNBALANCE (1x)" to VsColors.Cyan
+    val (diagText, diagColor) = when {
+        !config.hasAccel -> "NO ACCEL" to VsColors.Red
+        !hasSignal -> "WAITING" to VsColors.TextMuted
+        diagFlag == 3 -> "BEARING / 3x–4x" to VsColors.Red
+        diagFlag == 2 -> "MISALIGN (2x)" to VsColors.Amber
+        diagFlag == 1 -> "UNBALANCE (1x)" to VsColors.Cyan
         else -> "NOMINAL" to VsColors.Green
     }
 
-    val (isoText, isoColor) = when (isoZone) {
-        0 -> "ISO A" to VsColors.Green
-        1 -> "ISO B" to VsColors.Cyan
-        2 -> "ISO C" to VsColors.Amber
+    val (isoText, isoColor) = when {
+        !hasSignal -> "ISO ---" to VsColors.TextMuted
+        isoZone == 0 -> "ISO A" to VsColors.Green
+        isoZone == 1 -> "ISO B" to VsColors.Cyan
+        isoZone == 2 -> "ISO C" to VsColors.Amber
         else -> "ISO D" to VsColors.Red
     }
 
     val crosshairLabel = crosshairX?.let { norm ->
-        val freq = norm * maxHz
-        val binWidth = fs / fftSize
-        val k = (freq / binWidth).toInt().coerceIn(0, binCount - 1)
-        String.format(Locale.US, "CURSOR  %.2f Hz  (%.0f RPM)  %.1f dB", freq, freq * 60f, magDb[k])
+        if (!hasSignal) "WAITING FOR ACCELEROMETER DATA..."
+        else {
+            val freq = norm * maxHz
+            val binWidth = fs / fftSize
+            val k = (freq / binWidth).toInt().coerceIn(0, binCount - 1)
+            String.format(Locale.US, "CURSOR  %.2f Hz  (%.0f RPM)  %.1f dB", freq, freq * 60f, magDb[k])
+        }
     }
 
     Column(
@@ -115,12 +123,12 @@ fun VibroRpmScreen(
                 Text("PRIMARY RPM TACHOMETER", style = VsText.Label)
                 Row(verticalAlignment = Alignment.Bottom) {
                     Text(
-                        text = if (f0 > 0.5f) String.format(Locale.US, "%.0f", rpm) else "---",
+                        text = if (hasSignal && f0 > 0.5f) String.format(Locale.US, "%.0f", rpm) else "---",
                         style = VsText.ReadoutLarge.copy(color = VsColors.Cyan, fontSize = 30.sp)
                     )
                     Spacer(modifier = Modifier.width(6.dp))
                     Text("RPM", style = VsText.Chip.copy(color = VsColors.TextSecondary), modifier = Modifier.padding(bottom = 3.dp))
-                    if (mainsFlag == 50 || mainsFlag == 60) {
+                    if (hasSignal && (mainsFlag == 50 || mainsFlag == 60)) {
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
                             text = "${mainsFlag}Hz MAINS",
@@ -133,7 +141,13 @@ fun VibroRpmScreen(
                     }
                 }
                 Text(
-                    text = String.format(Locale.US, "f₀ %.2f Hz · SNR %.0f dB · 2× %+.0f · 3× %+.0f", f0, snrDb, h2Rel, h3Rel),
+                    text = if (hasSignal && f0 > 0.5f) {
+                        String.format(Locale.US, "f₀ %.2f Hz · SNR %.0f dB · 2× %+.0f · 3× %+.0f", f0, snrDb, h2Rel, h3Rel)
+                    } else if (hasSignal) {
+                        "No tonal peak >= 10 dB SNR"
+                    } else {
+                        "Waiting for live hardware samples..."
+                    },
                     style = VsText.Chip.copy(color = VsColors.Amber, fontSize = 9.5.sp)
                 )
             }
@@ -147,7 +161,7 @@ fun VibroRpmScreen(
                         .padding(horizontal = 6.dp, vertical = 2.dp)
                 )
                 Text(
-                    text = String.format(Locale.US, "%s · %.2f mm/s", isoText, velMmS),
+                    text = if (hasSignal) String.format(Locale.US, "%s · %.2f mm/s", isoText, velMmS) else isoText,
                     style = VsText.Chip.copy(color = isoColor, fontWeight = FontWeight.Bold, fontSize = 10.sp),
                     modifier = Modifier
                         .background(isoColor.copy(alpha = 0.14f), RoundedCornerShape(4.dp))
@@ -160,20 +174,20 @@ fun VibroRpmScreen(
         Spacer(modifier = Modifier.height(5.dp))
 
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-            MetricCell("RMS", String.format(Locale.US, "%.3f", rmsMps2), "m/s²", VsColors.TextPrimary, Modifier.weight(1f))
-            MetricCell("PK-PK", String.format(Locale.US, "%.3f", pkPkG), "g", VsColors.Cyan, Modifier.weight(1f))
+            MetricCell("RMS", if (hasSignal) String.format(Locale.US, "%.3f", rmsMps2) else "---", "m/s²", VsColors.TextPrimary, Modifier.weight(1f))
+            MetricCell("PK-PK", if (hasSignal) String.format(Locale.US, "%.3f", pkPkG) else "---", "g", VsColors.Cyan, Modifier.weight(1f))
             MetricCell(
                 "CREST",
-                String.format(Locale.US, "%.2f", crestFactor),
+                if (hasSignal) String.format(Locale.US, "%.2f", crestFactor) else "---",
                 "",
-                if (crestFactor > 3.5f) VsColors.Red else VsColors.TextPrimary,
+                if (hasSignal && crestFactor > 3.5f) VsColors.Red else VsColors.TextPrimary,
                 Modifier.weight(0.85f)
             )
             MetricCell(
                 "KURT",
-                String.format(Locale.US, "%+.2f", kurtosis),
+                if (hasSignal) String.format(Locale.US, "%+.2f", kurtosis) else "---",
                 "",
-                if (kurtosis > 3.0f) VsColors.Amber else VsColors.Green,
+                if (hasSignal && kurtosis > 3.0f) VsColors.Amber else VsColors.Green,
                 Modifier.weight(0.9f)
             )
         }

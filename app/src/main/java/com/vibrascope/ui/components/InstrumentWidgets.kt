@@ -797,6 +797,7 @@ private fun TabIconCanvas(tab: InstrumentTab, color: Color) {
 fun SensorInfoSheet(
     sensors: List<SensorHardwareInfo>,
     audioSampleRateHz: Float,
+    audioRunning: Boolean,
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -815,6 +816,7 @@ fun SensorInfoSheet(
             Spacer(modifier = Modifier.height(10.dp))
 
             sensors.forEach { s ->
+                val missing = s.maxRange <= 0f
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -828,17 +830,33 @@ fun SensorInfoSheet(
                     ) {
                         Text(s.sensorType, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, color = VsColors.TextPrimary)
                         Text(
-                            text = String.format(Locale.US, "%.1f Hz", s.liveHz),
-                            style = VsText.Chip.copy(color = VsColors.Green)
+                            text = when {
+                                missing -> "N/A"
+                                s.liveHz > 0.5f -> String.format(Locale.US, "%.1f Hz", s.liveHz)
+                                else -> "WAIT"
+                            },
+                            style = VsText.Chip.copy(
+                                color = when {
+                                    missing -> VsColors.Red
+                                    s.liveHz > 0.5f -> VsColors.Green
+                                    else -> VsColors.Amber
+                                }
+                            )
                         )
                     }
                     Spacer(modifier = Modifier.height(2.dp))
-                    Text("${s.name} · ${s.vendor}", fontSize = 11.sp, color = VsColors.TextSecondary)
-                    Spacer(modifier = Modifier.height(2.dp))
                     Text(
-                        text = String.format(Locale.US, "Max: %.2f %s   Res: %.5f %s", s.maxRange, s.unit, s.resolution, s.unit),
-                        style = VsText.Chip.copy(color = VsColors.TextMuted, fontSize = 10.sp)
+                        if (missing) s.name else "${s.name} · ${s.vendor}",
+                        fontSize = 11.sp,
+                        color = if (missing) VsColors.Red else VsColors.TextSecondary
                     )
+                    if (!missing) {
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = String.format(Locale.US, "Max: %.2f %s   Res: %.5f %s", s.maxRange, s.unit, s.resolution, s.unit),
+                            style = VsText.Chip.copy(color = VsColors.TextMuted, fontSize = 10.sp)
+                        )
+                    }
                 }
                 Spacer(modifier = Modifier.height(8.dp))
             }
@@ -856,11 +874,20 @@ fun SensorInfoSheet(
                 ) {
                     Text("AAudio Low-Latency Mic", fontWeight = FontWeight.SemiBold, fontSize = 13.sp, color = VsColors.TextPrimary)
                     Text(
-                        text = String.format(Locale.US, "%.0f Hz", audioSampleRateHz),
-                        style = VsText.Chip.copy(color = VsColors.Cyan)
+                        text = if (audioRunning && audioSampleRateHz > 1000f) {
+                            String.format(Locale.US, "%.0f Hz", audioSampleRateHz)
+                        } else {
+                            "STANDBY"
+                        },
+                        style = VsText.Chip.copy(color = if (audioRunning) VsColors.Cyan else VsColors.Amber)
                     )
                 }
-                Text("Mono PCM Float32 · Lock-Free SPSC Ring · Offline", fontSize = 11.sp, color = VsColors.TextSecondary)
+                Text(
+                    if (audioRunning) "Mono PCM Float32 · Lock-Free SPSC Ring · Offline"
+                    else "Stopped when outside RTA tab (0% background mic use)",
+                    fontSize = 11.sp,
+                    color = VsColors.TextSecondary
+                )
             }
 
             Spacer(modifier = Modifier.height(10.dp))

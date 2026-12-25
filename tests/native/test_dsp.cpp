@@ -243,6 +243,82 @@ void testSensorDspAndAdvancedMetrics() {
     std::printf("[PASS] SensorDsp ISO 20816-3, CF/Kurtosis, Mag FFT, and Impact Physics\n");
 }
 
+void testHonestZeroStateAndRegressions() {
+    // 1. Zero-sample startup state: NO fake 100 Hz or 1.0 G or phantom RPM/velocity.
+    vibrascope::SensorDsp empty;
+    empty.computeVibroFrame();
+    empty.updateMagTelemetry();
+    empty.updateImpactTelemetry();
+    assert(empty.accelSampleRateHz() == 0.0f);
+    assert(empty.magSampleRateHz() == 0.0f);
+    assert(empty.vibroTelemetryData()[0] == 0.0f);
+    assert(empty.vibroTelemetryData()[1] == 0.0f);
+    assert(empty.vibroTelemetryData()[11] == 0.0f);
+    assert(empty.vibroTelemetryData()[16] == 0.0f);
+    assert(empty.magTelemetryData()[0] == 0.0f);
+    assert(empty.magTelemetryData()[4] == 0.0f);
+    assert(empty.impactTelemetryData()[2] == 0.0f);
+    assert(empty.impactTelemetryData()[9] == 0.0f);
+
+    // 2. Tare clears pre-tare Earth field AND 3-axis vector PSD detects 12.5 Hz (NOT 25 Hz doubled!).
+    vibrascope::SensorDsp magDsp;
+    int64_t ts = 1000000000LL;
+    const int64_t magDtNs = 10000000LL;  // 100 Hz
+    for (int i = 0; i < 40; ++i) {
+        magDsp.onMagSample(30.0f, 40.0f, 0.0f, ts);  // 50 uT Earth field
+        ts += magDtNs;
+    }
+    magDsp.setMagTare();
+    magDsp.onMagSample(30.0f, 40.0f, 0.0f, ts);
+    ts += magDtNs;
+    magDsp.updateMagTelemetry();
+    assert(approxEq(magDsp.magTelemetryData()[12], 0.0, 0.01));  // pre-tare 50 uT must NOT leak!
+
+    for (int i = 0; i < 280; ++i) {
+        const double t = static_cast<double>(i) / 100.0;
+        const float ac = static_cast<float>(10.0 * std::sin(kTwoPi * 12.5 * t));
+        magDsp.onMagSample(30.0f + ac, 40.0f - ac * 0.5f, 0.0f, ts);
+        ts += magDtNs;
+    }
+    magDsp.updateMagTelemetry();
+    const float* mt = magDsp.magTelemetryData();
+    const float expectedPeak = std::sqrt(10.0f * 10.0f + 5.0f * 5.0f);  // 11.18 uT
+    std::printf("  Tared 3-axis Mag: peakHold=%.2f uT (exp %.2f), acPeak=%.2f Hz (exp 12.50, NOT 25.0!)\n",
+                mt[12], expectedPeak, mt[14]);
+    assert(approxEq(mt[12], expectedPeak, 0.3));
+    assert(approxEq(mt[14], 12.5, 0.4));
+
+    // 3. Partial warmup Vibro RMS (128 samples < 512 FFT size): must NOT be diluted by zero padding!
+    vibrascope::SensorDsp warmDsp;
+    warmDsp.setVibroAxis(vibrascope::VibroAxis::Z);
+    warmDsp.setGravityRemoval(true);
+    warmDsp.setVibroSmoothing(0);
+    warmDsp.configureVibroFft(512, vibrascope::WindowType::Hann);
+    for (int i = 0; i < 128; ++i) {
+        const double t = static_cast<double>(i) / 400.0;
+        warmDsp.onAccelSample(0.0f, 0.0f, 9.80665f + static_cast<float>(std::sin(kTwoPi * 25.0 * t)), ts);
+        ts += 2500000LL;
+    }
+    warmDsp.computeVibroFrame();
+    const float warmRms = warmDsp.vibroTelemetryData()[11];
+    std::printf("  Partial warmup RMS (128/512): %.3f m/s^2 (expected ~0.707, diluted would be ~0.354)\n", warmRms);
+    assert(approxEq(warmRms, 0.7071, 0.08));
+
+    // 4. Biased 3D Magnitude gravity removal (sensor reads 10.15 m/s^2 at rest instead of 9.80665)
+    vibrascope::SensorDsp biasDsp;
+    biasDsp.setVibroAxis(vibrascope::VibroAxis::Magnitude3D);
+    biasDsp.setGravityRemoval(true);
+    for (int i = 0; i < 400; ++i) {
+        biasDsp.onAccelSample(0.0f, 0.0f, 10.15f, ts);
+        ts += 2500000LL;
+    }
+    biasDsp.computeVibroFrame();
+    std::printf("  Biased 3D DC residual: %.4f m/s^2 (expected ~0.000)\n", biasDsp.vibroTelemetryData()[11]);
+    assert(biasDsp.vibroTelemetryData()[11] < 0.05f);
+
+    std::printf("[PASS] Honest zero state, rectification-free Mag PSD, tare reset, warmup RMS, biased 3D DC\n");
+}
+
 }  // namespace
 
 int main() {
@@ -251,6 +327,7 @@ int main() {
     testWeightingFiltersAndBiquad();
     testRateEstimatorOutlierRejection();
     testSensorDspAndAdvancedMetrics();
-    std::printf("ALL NATIVE C++ DSP v1.1 METROLOGY TESTS PASSED.\n");
+    testHonestZeroStateAndRegressions();
+    std::printf("ALL NATIVE C++ DSP v1.1.1 REGRESSION TESTS PASSED.\n");
     return 0;
 }

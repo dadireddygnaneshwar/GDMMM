@@ -4,6 +4,21 @@ All notable changes to **VibraScope** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.1] - 2026-12-25
+
+Forensic accuracy & zero-fake-readings audit across native C++20 DSP and Compose UI by **Dadireddy Gnaneshwar Reddy (GD)**.
+
+### Fixed
+- **Rectification-Free 3-Axis Magnetometer PSD (`sensor_dsp.cpp`):** Replaced scalar magnitude FFT with true rotation-invariant 3-axis vector PSD (`|FFT(dx)|² + |FFT(dy)|² + |FFT(dz)|²`) and true vector AC RMS, eliminating full-wave rectification frequency doubling when tared at zero.
+- **Immediate Tare Reset (`sensor_dsp.cpp`):** Reset ring buffer and peak delta hold atomically inside `onMagSample()` at the exact tare instant so pre-tare Earth field never leaks into peak readings.
+- **Exact Audio Crest Factor & Unweighted THD (`audio_engine.cpp`):** Scanned `blockPeak` across the exact same `n`-sample window as `blockRmsZ` (fixing mismatch at `4096`/`8192` FFT sizes), and ran `analyzeHarmonics()` on the unweighted `raw_mag_db_` spectrum so A/C display weighting never distorts THD% or SNR.
+- **Zero Fake Placeholder Readings (Native & UI):**
+  - Removed fake `100 Hz` accel rate init, fake `1.0 G` live init, fake `48000 Hz` mic fallback in `SensorInfoSheet`, and hardcoded `48 µT` Earth baseline in `FluxScannerScreen`.
+  - Every screen displays `---` / `WAIT` / `NO ACCEL` / `NO MAG` / `STANDBY` until real hardware samples arrive, and explicitly lists absent sensors as `Not present on device`.
+  - Added persisted `isSplCalibrated` tracking (`EST` uncalibrated vs `CAL` calibrated badge).
+- **Hardware-Accurate Impact Trigger (`SensorRepository.kt`, `ImpactTriggerScreen.kt`):** Clamped threshold slider to the device's real `Sensor.maximumRange` in G so users cannot set an unreachable threshold on 8 G phones.
+- **Undiluted Warmup RMS & AC Velocity (`sensor_dsp.cpp`):** Computed Vibro RMS strictly over real received samples (no zero-padding dilution) and stripped block DC mean before ISO 20816-3 velocity integration even in `RAW DC` mode.
+
 ## [1.1.0] - 2026-12-24
 
 Real-world metrology & diagnostic accuracy upgrade across every module by **Dadireddy Gnaneshwar Reddy (GD)**.
