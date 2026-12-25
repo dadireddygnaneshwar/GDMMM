@@ -11,3 +11,5 @@ captures/
 *.keystore
 *.jks
 tests/native/test_dsp
+
+.kotlin/
