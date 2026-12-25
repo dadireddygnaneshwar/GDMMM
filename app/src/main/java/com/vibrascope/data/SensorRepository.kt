@@ -21,6 +21,7 @@ data class SensorConfig(
     val vibroFftSize: Int = 512,
     val vibroWindow: WindowKind = WindowKind.HANN,
     val vibroSmoothing: SmoothingMode = SmoothingMode.MED,
+    val vibroMinFreqHz: Float = 5.0f,
     val vibroWaterfall: Boolean = true,
     val impactThresholdG: Float = CalibrationStore.DEFAULT_IMPACT_THRESHOLD_G,
     val impactAutoRearm: Boolean = false,
@@ -109,6 +110,7 @@ class SensorRepository(
         NativeDspBridge.setGravityRemoval(c.gravityRemoval)
         NativeDspBridge.configureVibroFft(c.vibroFftSize, c.vibroWindow.nativeId)
         NativeDspBridge.setVibroSmoothing(c.vibroSmoothing.nativeId)
+        NativeDspBridge.setVibroMinFreqHz(c.vibroMinFreqHz)
         NativeDspBridge.setImpactThresholdG(c.impactThresholdG)
         NativeDspBridge.setImpactAutoRearm(c.impactAutoRearm)
         if (c.impactArmed) {
@@ -157,6 +159,12 @@ class SensorRepository(
     fun setVibroSmoothing(mode: SmoothingMode) {
         _config.value = _config.value.copy(vibroSmoothing = mode)
         NativeDspBridge.setVibroSmoothing(mode.nativeId)
+    }
+
+    fun setVibroMinFreqHz(minHz: Float) {
+        val clamped = minHz.coerceIn(1f, 30f)
+        _config.value = _config.value.copy(vibroMinFreqHz = clamped)
+        NativeDspBridge.setVibroMinFreqHz(clamped)
     }
 
     fun setVibroWaterfall(show: Boolean) {
@@ -222,13 +230,16 @@ class SensorRepository(
     fun updateMagFrame(nowMs: Long) {
         NativeDspBridge.updateMagTelemetry()
         if (_config.value.fluxGeigerHaptics) {
-            val deltaUt = magTelemetryBuffer.get(5)
-            if (deltaUt > 5f) {
-                val norm = ((deltaUt - 5f) / 115f).coerceIn(0f, 1f)
-                val intervalMs = (900f - norm * 835f).toLong()
-                if (nowMs - lastHapticMs >= intervalMs) {
-                    lastHapticMs = nowMs
-                    triggerGeigerPulse((40 + (norm * 200f)).toInt())
+            val isTared = magTelemetryBuffer.get(7) > 0.5f
+            if (isTared) {
+                val absDeltaUt = kotlin.math.abs(magTelemetryBuffer.get(5))
+                if (absDeltaUt > 5f) {
+                    val norm = ((absDeltaUt - 5f) / 115f).coerceIn(0f, 1f)
+                    val intervalMs = (900f - norm * 835f).toLong()
+                    if (nowMs - lastHapticMs >= intervalMs) {
+                        lastHapticMs = nowMs
+                        triggerGeigerPulse((40 + (norm * 200f)).toInt())
+                    }
                 }
             }
         }

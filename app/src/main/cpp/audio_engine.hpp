@@ -51,6 +51,7 @@ public:
     void stopAll() noexcept;
 
     // Analyzer settings
+    void setInputPreset(int32_t preset) noexcept;   // 0=MIC (normal gain), 1=UNPROCESSED (raw)
     void configureFft(std::size_t fftSize, WindowType window) noexcept;
     void setWeightingMode(WeightingMode mode) noexcept;
     void setSmoothing(int32_t mode) noexcept;       // 0=off, 1=med, 2=slow
@@ -112,6 +113,7 @@ private:
     SpscRingBuffer<float, kRingCapacity> input_ring_;
 
     // Analyzer configuration
+    std::atomic<int32_t> input_preset_{0};  // 0=MIC (normal gain), 1=UNPROCESSED (raw)
     std::atomic<std::size_t> fft_size_{2048};
     std::atomic<int32_t> window_type_{static_cast<int32_t>(WindowType::Hann)};
     std::atomic<bool> reconfig_pending_{true};

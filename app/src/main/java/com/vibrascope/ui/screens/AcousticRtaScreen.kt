@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -44,14 +45,18 @@ import com.vibrascope.ui.components.OscilloscopeCanvas
 import com.vibrascope.ui.components.SpectrumCanvas
 import com.vibrascope.ui.components.WaterfallCanvas
 import com.vibrascope.ui.components.WaterfallSurfaceState
+import com.vibrascope.ui.components.XAxisLabelsRow
+import com.vibrascope.ui.components.YAxisColumn
 import com.vibrascope.ui.theme.VsColors
 import com.vibrascope.ui.theme.VsText
 import java.util.Locale
+import kotlin.math.abs
 import kotlin.math.exp
 import kotlin.math.ln
 
 private val AUDIO_FFT_SIZES = intArrayOf(1024, 2048, 4096, 8192)
 private val TONE_PRESETS_HZ = floatArrayOf(100f, 440f, 1000f, 10000f)
+private val LOG_FREQ_LABELS = listOf("20 Hz", "112", "632", "3.6k", "20k Hz")
 
 @Composable
 fun AcousticRtaScreen(
@@ -74,6 +79,7 @@ fun AcousticRtaScreen(
     onToggleOctaveBars: (Boolean) -> Unit,
     onToggleWaterfall: (Boolean) -> Unit,
     onToggleScope: (Boolean) -> Unit,
+    onToggleRawMic: (Boolean) -> Unit,
     onSetSplOffset: (Float) -> Unit,
     onSetGenMode: (GeneratorMode) -> Unit,
     onSetGenFreq: (Float) -> Unit,
@@ -220,6 +226,11 @@ fun AcousticRtaScreen(
             verticalAlignment = Alignment.CenterVertically
         ) {
             CompactChip("1/3 OCT", config.showOctaveBars, VsColors.Cyan) { onToggleOctaveBars(!config.showOctaveBars) }
+            CompactChip(
+                if (config.rawMicPreset) "RAW" else "MIC",
+                config.rawMicPreset,
+                VsColors.Green
+            ) { onToggleRawMic(!config.rawMicPreset) }
             CompactChip("WTRFL", config.showWaterfall, VsColors.Green) { onToggleWaterfall(!config.showWaterfall) }
             CompactChip("SCOPE", config.showScope, VsColors.Amber) { onToggleScope(!config.showScope) }
             PeakHoldMode.entries.forEach { mode ->
@@ -235,7 +246,12 @@ fun AcousticRtaScreen(
 
         Text(
             text = crosshairLabel ?: if (micLive) {
-                String.format(Locale.US, "LOG RTA (20 Hz – 20 kHz) · %.1f dBFS · Drag cursor", dbfs)
+                String.format(
+                    Locale.US,
+                    "LOG RTA (20 Hz – 20 kHz) · %.1f dBFS · %s · Drag cursor",
+                    dbfs,
+                    if (config.rawMicPreset) "UNPROC" else "NORMAL GAIN"
+                )
             } else {
                 "LOG RTA (20 Hz – 20 kHz) · Mic inactive"
             },
@@ -243,44 +259,76 @@ fun AcousticRtaScreen(
         )
         Spacer(modifier = Modifier.height(3.dp))
 
-        SpectrumCanvas(
-            magDb = magDb,
-            binCount = binCount,
-            sampleRateHz = sr,
-            fftSize = fftSize,
-            minHz = minHz,
-            maxHz = maxHz,
-            minDb = -96f,
-            maxDb = 0f,
-            logScale = true,
-            traceColor = VsColors.Cyan,
-            frameTick = frameTick,
-            peakHoldDb = if (config.peakHoldMode != PeakHoldMode.OFF) peakHoldDb else null,
-            octaveDb = octaveDb,
-            showOctaveBars = config.showOctaveBars,
-            crosshairNormX = crosshairX,
-            onCrosshairChange = { crosshairX = it },
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(if (config.showWaterfall || config.showScope) 1.25f else 1.95f)
-        )
+        ) {
+            YAxisColumn(
+                topLabel = "0 dB",
+                midLabel = "-48",
+                bottomLabel = "-96",
+                modifier = Modifier.fillMaxHeight()
+            )
+            SpectrumCanvas(
+                magDb = magDb,
+                binCount = binCount,
+                sampleRateHz = sr,
+                fftSize = fftSize,
+                minHz = minHz,
+                maxHz = maxHz,
+                minDb = -96f,
+                maxDb = 0f,
+                logScale = true,
+                traceColor = VsColors.Cyan,
+                frameTick = frameTick,
+                peakHoldDb = if (config.peakHoldMode != PeakHoldMode.OFF) peakHoldDb else null,
+                octaveDb = octaveDb,
+                showOctaveBars = config.showOctaveBars,
+                crosshairNormX = crosshairX,
+                onCrosshairChange = { crosshairX = it },
+                modifier = Modifier.weight(1f).fillMaxHeight()
+            )
+        }
+        XAxisLabelsRow(labels = LOG_FREQ_LABELS)
 
         if (config.showScope) {
+            var peakSample = 0.01f
+            for (i in waveSamples.indices) {
+                val a = abs(waveSamples[i])
+                if (a > peakSample) peakSample = a
+            }
+            val waveRange = when {
+                peakSample <= 0.05f -> 0.05f
+                peakSample <= 0.10f -> 0.10f
+                peakSample <= 0.25f -> 0.25f
+                peakSample <= 0.50f -> 0.50f
+                else -> 1.00f
+            }
             Spacer(modifier = Modifier.height(4.dp))
-            Text("TIME-DOMAIN WAVEFORM (PCM FLOAT32)", style = VsText.Label.copy(fontSize = 9.sp))
-            Spacer(modifier = Modifier.height(2.dp))
-            OscilloscopeCanvas(
-                samples = waveSamples,
-                sampleCount = waveSamples.size,
-                minValue = -1.0f,
-                maxValue = 1.0f,
-                traceColor = VsColors.Green,
-                frameTick = frameTick,
-                baselineValue = 0f,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(0.65f)
+            Text(
+                text = String.format(Locale.US, "TIME-DOMAIN WAVEFORM (±%.2f AUTO SCALE)", waveRange),
+                style = VsText.Label.copy(fontSize = 9.sp)
             )
+            Spacer(modifier = Modifier.height(2.dp))
+            Row(modifier = Modifier.fillMaxWidth().weight(0.65f)) {
+                YAxisColumn(
+                    topLabel = String.format(Locale.US, "%+.2f", waveRange),
+                    midLabel = "0.00",
+                    bottomLabel = String.format(Locale.US, "-%.2f", waveRange),
+                    modifier = Modifier.fillMaxHeight()
+                )
+                OscilloscopeCanvas(
+                    samples = waveSamples,
+                    sampleCount = waveSamples.size,
+                    minValue = -waveRange,
+                    maxValue = waveRange,
+                    traceColor = VsColors.Green,
+                    frameTick = frameTick,
+                    baselineValue = 0f,
+                    modifier = Modifier.weight(1f).fillMaxHeight()
+                )
+            }
         } else if (config.showWaterfall) {
             Spacer(modifier = Modifier.height(4.dp))
             Text("ACOUSTIC WATERFALL (LOG 20 Hz – 20 kHz)", style = VsText.Label.copy(fontSize = 9.sp))
@@ -292,6 +340,7 @@ fun AcousticRtaScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(0.85f)
+                    .padding(start = 34.dp)
             )
         }
 

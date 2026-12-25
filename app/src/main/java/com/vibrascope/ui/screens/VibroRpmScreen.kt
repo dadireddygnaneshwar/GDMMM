@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -31,12 +32,16 @@ import com.vibrascope.data.VibroAxis
 import com.vibrascope.data.WindowKind
 import com.vibrascope.ui.components.CompactChip
 import com.vibrascope.ui.components.MetricCell
+import com.vibrascope.ui.components.OscilloscopeCanvas
 import com.vibrascope.ui.components.SpectrumCanvas
 import com.vibrascope.ui.components.WaterfallCanvas
 import com.vibrascope.ui.components.WaterfallSurfaceState
+import com.vibrascope.ui.components.XAxisLabelsRow
+import com.vibrascope.ui.components.YAxisColumn
 import com.vibrascope.ui.theme.VsColors
 import com.vibrascope.ui.theme.VsText
 import java.util.Locale
+import kotlin.math.abs
 
 private val VIBRO_FFT_SIZES = intArrayOf(256, 512, 1024, 2048)
 
@@ -44,6 +49,7 @@ private val VIBRO_FFT_SIZES = intArrayOf(256, 512, 1024, 2048)
 fun VibroRpmScreen(
     config: SensorConfig,
     magDb: FloatArray,
+    waveSamples: FloatArray,
     telemetry: FloatArray,
     waterfallState: WaterfallSurfaceState,
     frameTick: Long,
@@ -52,9 +58,11 @@ fun VibroRpmScreen(
     onSelectFftSize: (Int) -> Unit,
     onSelectWindow: (WindowKind) -> Unit,
     onSelectSmoothing: (SmoothingMode) -> Unit,
+    onSelectMinFreqHz: (Float) -> Unit,
     onToggleWaterfall: (Boolean) -> Unit
 ) {
     var crosshairX by remember { mutableStateOf<Float?>(null) }
+    var showWave by remember { mutableStateOf(false) }
 
     val rawFs = telemetry[0]
     val hasSignal = config.hasAccel && rawFs >= 5f
@@ -93,6 +101,22 @@ fun VibroRpmScreen(
         isoZone == 2 -> "ISO C" to VsColors.Amber
         else -> "ISO D" to VsColors.Red
     }
+
+    val waveScale = if (showWave) {
+        var pk = 0.25f
+        for (i in waveSamples.indices) {
+            val a = abs(waveSamples[i])
+            if (a > pk) pk = a
+        }
+        when {
+            pk <= 0.5f -> 0.5f
+            pk <= 2f -> 2f
+            pk <= 5f -> 5f
+            pk <= 15f -> 15f
+            pk <= 40f -> 40f
+            else -> 100f
+        }
+    } else 2f
 
     val crosshairLabel = crosshairX?.let { norm ->
         if (!hasSignal) "WAITING FOR ACCELEROMETER DATA..."
@@ -144,7 +168,7 @@ fun VibroRpmScreen(
                     text = if (hasSignal && f0 > 0.5f) {
                         String.format(Locale.US, "f₀ %.2f Hz · SNR %.0f dB · 2× %+.0f · 3× %+.0f", f0, snrDb, h2Rel, h3Rel)
                     } else if (hasSignal) {
-                        "No tonal peak >= 10 dB SNR"
+                        String.format(Locale.US, "No tonal peak ≥ %.0f Hz (≥10 dB SNR)", config.vibroMinFreqHz)
                     } else {
                         "Waiting for live hardware samples..."
                     },
@@ -194,7 +218,7 @@ fun VibroRpmScreen(
 
         Spacer(modifier = Modifier.height(5.dp))
 
-        // Axis, DC removal, Smoothing, Waterfall toggles
+        // Axis, DC removal, Min-RPM floor, Wave, Waterfall, Smoothing toggles
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -210,6 +234,12 @@ fun VibroRpmScreen(
                 config.gravityRemoval,
                 VsColors.Amber
             ) { onToggleGravityRemoval(!config.gravityRemoval) }
+            CompactChip(
+                if (config.vibroMinFreqHz >= 4f) "MIN 5Hz" else "MIN 2Hz",
+                config.vibroMinFreqHz >= 4f,
+                VsColors.Cyan
+            ) { onSelectMinFreqHz(if (config.vibroMinFreqHz >= 4f) 2f else 5f) }
+            CompactChip("WAVE", showWave, VsColors.Amber) { showWave = !showWave }
             CompactChip("WTRFL", config.vibroWaterfall, VsColors.Green) { onToggleWaterfall(!config.vibroWaterfall) }
             SmoothingMode.entries.forEach { sm ->
                 CompactChip(sm.label, config.vibroSmoothing == sm, VsColors.TextSecondary) { onSelectSmoothing(sm) }
@@ -230,29 +260,71 @@ fun VibroRpmScreen(
 
         Spacer(modifier = Modifier.height(3.dp))
 
-        SpectrumCanvas(
-            magDb = magDb,
-            binCount = binCount,
-            sampleRateHz = fs,
-            fftSize = fftSize,
-            minHz = 0f,
-            maxHz = maxHz,
-            minDb = -80f,
-            maxDb = 15f,
-            logScale = false,
-            traceColor = VsColors.Cyan,
-            frameTick = frameTick,
-            fundamentalHz = f0,
-            showHarmonics = f0 > 1.5f,
-            crosshairNormX = crosshairX,
-            onCrosshairChange = { crosshairX = it },
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .weight(if (config.vibroWaterfall) 1.25f else 1.85f)
+                .weight(if (config.vibroWaterfall || showWave) 1.2f else 1.85f)
+        ) {
+            YAxisColumn(
+                topLabel = "+15",
+                midLabel = "-33",
+                bottomLabel = "-80",
+                modifier = Modifier.fillMaxHeight()
+            )
+            SpectrumCanvas(
+                magDb = magDb,
+                binCount = binCount,
+                sampleRateHz = fs,
+                fftSize = fftSize,
+                minHz = 0f,
+                maxHz = maxHz,
+                minDb = -80f,
+                maxDb = 15f,
+                logScale = false,
+                traceColor = VsColors.Cyan,
+                frameTick = frameTick,
+                fundamentalHz = f0,
+                showHarmonics = f0 > 1.5f,
+                crosshairNormX = crosshairX,
+                onCrosshairChange = { crosshairX = it },
+                modifier = Modifier.weight(1f).fillMaxHeight()
+            )
+        }
+        XAxisLabelsRow(
+            labels = listOf(
+                "0 Hz",
+                String.format(Locale.US, "%.0f", maxHz * 0.5f),
+                String.format(Locale.US, "%.0f Hz", maxHz)
+            )
         )
 
-        if (config.vibroWaterfall) {
-            Spacer(modifier = Modifier.height(5.dp))
+        if (showWave) {
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                text = String.format(Locale.US, "LIVE ACCEL WAVEFORM (±%.1f m/s² AUTO)", waveScale),
+                style = VsText.Label.copy(fontSize = 9.sp)
+            )
+            Spacer(modifier = Modifier.height(2.dp))
+            Row(modifier = Modifier.fillMaxWidth().weight(0.75f)) {
+                YAxisColumn(
+                    topLabel = String.format(Locale.US, "%+.1f", waveScale),
+                    midLabel = "0",
+                    bottomLabel = String.format(Locale.US, "-%.1f", waveScale),
+                    modifier = Modifier.fillMaxHeight()
+                )
+                OscilloscopeCanvas(
+                    samples = waveSamples,
+                    sampleCount = waveSamples.size,
+                    minValue = -waveScale,
+                    maxValue = waveScale,
+                    traceColor = VsColors.Green,
+                    frameTick = frameTick,
+                    baselineValue = 0f,
+                    modifier = Modifier.weight(1f).fillMaxHeight()
+                )
+            }
+        } else if (config.vibroWaterfall) {
+            Spacer(modifier = Modifier.height(4.dp))
             Text("SPECTROGRAM WATERFALL (TIME ↓)", style = VsText.Label.copy(fontSize = 9.sp))
             Spacer(modifier = Modifier.height(2.dp))
             WaterfallCanvas(
@@ -262,6 +334,7 @@ fun VibroRpmScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(0.95f)
+                    .padding(start = 34.dp)
             )
         }
 

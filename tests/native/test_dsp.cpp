@@ -282,10 +282,10 @@ void testHonestZeroStateAndRegressions() {
     }
     magDsp.updateMagTelemetry();
     const float* mt = magDsp.magTelemetryData();
-    const float expectedPeak = std::sqrt(10.0f * 10.0f + 5.0f * 5.0f);  // 11.18 uT
-    std::printf("  Tared 3-axis Mag: peakHold=%.2f uT (exp %.2f), acPeak=%.2f Hz (exp 12.50, NOT 25.0!)\n",
-                mt[12], expectedPeak, mt[14]);
-    assert(approxEq(mt[12], expectedPeak, 0.3));
+    const float expectedScalarPeak = std::sqrt(40.0f * 40.0f + 35.0f * 35.0f) - 50.0f;  // 3.15 uT radial projection
+    std::printf("  Tared 3-axis Mag: scalarPeakHold=%.2f uT (exp %.2f), acPeak=%.2f Hz (exp 12.50, NOT 25.0!)\n",
+                mt[12], expectedScalarPeak, mt[14]);
+    assert(approxEq(mt[12], expectedScalarPeak, 0.05));
     assert(approxEq(mt[14], 12.5, 0.4));
 
     // 3. Partial warmup Vibro RMS (128 samples < 512 FFT size): must NOT be diluted by zero padding!
@@ -319,6 +319,103 @@ void testHonestZeroStateAndRegressions() {
     std::printf("[PASS] Honest zero state, rectification-free Mag PSD, tare reset, warmup RMS, biased 3D DC\n");
 }
 
+void testV120RotationInvariantFluxLivePreviewAndMinFreq() {
+    // 1. Rotation-invariant scalar delta: rotating a 50 uT Earth vector 90 deg after TARE
+    //    must report ~0 uT anomaly and ~0 uT scalar RMS (NO fake 70 uT red anomaly!).
+    vibrascope::SensorDsp magDsp;
+    int64_t ts = 2000000000LL;
+    const int64_t dtNs = 10000000LL;  // 100 Hz
+    for (int i = 0; i < 10; ++i) {
+        magDsp.onMagSample(30.0f, 40.0f, 0.0f, ts);  // |B| = 50.0 uT
+        ts += dtNs;
+    }
+    magDsp.setMagTare();
+    magDsp.onMagSample(30.0f, 40.0f, 0.0f, ts);
+    ts += dtNs;
+
+    // Rotate 90 deg around Z and X axes while keeping exact |B| = 50.0 uT
+    for (int i = 0; i < 100; ++i) {
+        const double angle = (static_cast<double>(i) / 100.0) * (kTwoPi * 0.5);
+        const float bx = static_cast<float>(50.0 * std::cos(angle));
+        const float by = static_cast<float>(50.0 * std::sin(angle));
+        magDsp.onMagSample(bx, by, 0.0f, ts);
+        ts += dtNs;
+    }
+    magDsp.updateMagTelemetry();
+    const float* mt = magDsp.magTelemetryData();
+    std::printf("  Mag 180-deg rotation: scalarDelta=%.4f uT, acScalarRms=%.4f uT, peakHold=%.4f uT, vecDelta=%.1f uT, events=%.0f\n",
+                mt[5], mt[6], mt[12], mt[16], mt[18]);
+    assert(std::fabs(mt[5]) < 0.05f);
+    assert(mt[6] < 0.05f);
+    assert(mt[12] < 0.05f);
+    assert(approxEq(mt[17], 50.0, 0.05));
+    assert(mt[16] > 60.0f);  // 3D vector delta still exposed separately for stationary scans
+    assert(mt[18] >= 111.0f);
+    assert(mt[19] >= 101.0f);
+
+    // 2. Signed magnet polarity: +30 uT then -15 uT
+    magDsp.onMagSample(-80.0f, 0.0f, 0.0f, ts);  // |B| = 80 uT => +30 uT
+    ts += dtNs;
+    magDsp.updateMagTelemetry();
+    assert(approxEq(mt[5], 30.0, 0.05));
+    assert(approxEq(mt[12], 30.0, 0.05));
+
+    magDsp.onMagSample(-35.0f, 0.0f, 0.0f, ts);  // |B| = 35 uT => -15 uT
+    ts += dtNs;
+    magDsp.updateMagTelemetry();
+    assert(approxEq(mt[5], -15.0, 0.05));
+    assert(approxEq(mt[12], 30.0, 0.05));  // Peak hold tracks max |scalarDelta|
+
+    // 3. Impact live preview while ARMED before trigger, then frozen after shock
+    vibrascope::SensorDsp impDsp;
+    impDsp.setImpactThresholdG(4.0f);
+    impDsp.setImpactAutoRearm(false);
+    impDsp.armImpactTrigger();
+    const int64_t aDtNs = 2500000LL;  // 400 Hz
+    for (int i = 0; i < 100; ++i) {
+        impDsp.onAccelSample(0.0f, 0.0f, 9.80665f, ts);
+        ts += aDtNs;
+    }
+    impDsp.updateImpactTelemetry();
+    const float* it = impDsp.impactTelemetryData();
+    assert(it[16] == 1.0f);  // Live preview active
+    assert(it[17] >= 100.0f);
+    assert(approxEq(impDsp.impactWaveData()[1023], 1.0, 0.05));
+
+    // Deliver shock and finish post-trigger capture
+    for (int i = 0; i < 900; ++i) {
+        const float az = (i >= 10 && i <= 16) ? (9.80665f * 6.0f) : 9.80665f;
+        impDsp.onAccelSample(0.0f, 0.0f, az, ts);
+        ts += aDtNs;
+    }
+    impDsp.updateImpactTelemetry();
+    assert(it[16] == 0.0f);  // Frozen shock curve, NOT live preview
+    assert(approxEq(it[4], 6.0, 0.1));
+
+    // 4. Vibro min-frequency floor ignores 3.0 Hz slow hand wobble at default 5.0 Hz floor
+    vibrascope::SensorDsp vibDsp;
+    vibDsp.setVibroAxis(vibrascope::VibroAxis::Z);
+    vibDsp.setGravityRemoval(true);
+    vibDsp.setVibroSmoothing(0);
+    vibDsp.configureVibroFft(512, vibrascope::WindowType::Hann);
+    vibDsp.setVibroMinFreqHz(5.0f);
+    for (int i = 0; i < 600; ++i) {
+        const double t = static_cast<double>(i) / 400.0;
+        vibDsp.onAccelSample(0.0f, 0.0f, 9.80665f + static_cast<float>(1.2 * std::sin(kTwoPi * 3.0 * t)), ts);
+        ts += aDtNs;
+    }
+    vibDsp.computeVibroFrame();
+    assert(vibDsp.vibroTelemetryData()[1] == 0.0f);  // 3 Hz ignored under 5 Hz floor!
+
+    vibDsp.setVibroMinFreqHz(2.0f);
+    vibDsp.computeVibroFrame();
+    std::printf("  Vibro 3 Hz wobble: floor 5Hz -> ignored, floor 2Hz -> f0=%.2f Hz\n",
+                vibDsp.vibroTelemetryData()[1]);
+    assert(approxEq(vibDsp.vibroTelemetryData()[1], 3.0, 0.5));
+
+    std::printf("[PASS] v1.2.0 rotation-invariant Flux, signed polarity, live Impact preview, Vibro min-freq floor\n");
+}
+
 }  // namespace
 
 int main() {
@@ -328,6 +425,7 @@ int main() {
     testRateEstimatorOutlierRejection();
     testSensorDspAndAdvancedMetrics();
     testHonestZeroStateAndRegressions();
-    std::printf("ALL NATIVE C++ DSP v1.1.1 REGRESSION TESTS PASSED.\n");
+    testV120RotationInvariantFluxLivePreviewAndMinFreq();
+    std::printf("ALL NATIVE C++ DSP v1.2.0 REGRESSION TESTS PASSED.\n");
     return 0;
 }

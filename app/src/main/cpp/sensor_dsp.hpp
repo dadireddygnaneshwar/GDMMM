@@ -53,11 +53,11 @@ public:
 
     static constexpr std::size_t kMagTraceSize = 256;
     static constexpr std::size_t kMagFftBins = kMagTraceSize / 2 + 1;
-    static constexpr std::size_t kMagTelemetrySize = 16;
+    static constexpr std::size_t kMagTelemetrySize = 20;
 
     static constexpr std::size_t kImpactRingSize = 2048;
     static constexpr std::size_t kImpactOutSize = 1024;
-    static constexpr std::size_t kImpactTelemetrySize = 16;
+    static constexpr std::size_t kImpactTelemetrySize = 18;
 
     static constexpr float kGravity = 9.80665f;
 
@@ -70,6 +70,7 @@ public:
     void setGravityRemoval(bool enabled) noexcept;
     void configureVibroFft(std::size_t fftSize, WindowType window) noexcept;
     void setVibroSmoothing(int32_t mode) noexcept;  // 0=off, 1=med, 2=slow
+    void setVibroMinFreqHz(float minHz) noexcept;
     void setAccelMaxRangeMps2(float maxRangeMps2) noexcept;
 
     void setMagTare() noexcept;
@@ -117,10 +118,12 @@ private:
     std::atomic<std::size_t> vibro_fft_size_{512};
     std::atomic<int32_t> vibro_window_{static_cast<int32_t>(WindowType::Hann)};
     std::atomic<int32_t> vibro_smoothing_{1};
+    std::atomic<float> vibro_min_hz_{5.0f};
     std::atomic<bool> vibro_reconfig_pending_{true};
     std::atomic<float> accel_max_range_g_{0.0f};
 
     RateEstimator accel_rate_;
+    std::atomic<uint32_t> accel_event_count_{0};
     float grav_x_ = 0.0f, grav_y_ = 0.0f, grav_z_ = 0.0f, grav_mag_ = 0.0f;
     bool grav_init_ = false;
 
@@ -138,15 +141,21 @@ private:
     RateEstimator gyro_rate_;
     std::atomic<float> gyro_x_{0.0f}, gyro_y_{0.0f}, gyro_z_{0.0f};
 
-    // Magnetometer state (3-axis signed delta ring avoids full-wave rectification doubling)
+    // Magnetometer state:
+    // - Signed scalar delta (|B| - |B_tare|) is 100% rotation-invariant for real anomaly detection.
+    // - 3-axis signed delta vector (dx, dy, dz) powers stationary AC PSD without rectification doubling.
     struct MagVec {
         float dx;
         float dy;
         float dz;
+        float rawMag;
+        float scalarDelta;
     };
     RateEstimator mag_rate_;
+    std::atomic<uint32_t> mag_event_count_{0};
     std::atomic<float> mag_x_{0.0f}, mag_y_{0.0f}, mag_z_{0.0f};
     std::atomic<float> mag_tare_x_{0.0f}, mag_tare_y_{0.0f}, mag_tare_z_{0.0f};
+    std::atomic<float> mag_tare_scalar_{0.0f};
     std::atomic<bool> mag_tare_active_{false};
     std::atomic<bool> mag_tare_request_{false};
     std::atomic<bool> mag_peak_reset_req_{false};

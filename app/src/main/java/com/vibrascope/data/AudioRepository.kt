@@ -25,7 +25,8 @@ data class AudioConfig(
     val genGain: Float = 0.25f,
     val isMicRunning: Boolean = false,
     val isGenOutputRunning: Boolean = false,
-    val hasMicPermission: Boolean = false
+    val hasMicPermission: Boolean = false,
+    val rawMicPreset: Boolean = false
 )
 
 class AudioRepository(private val calibrationStore: CalibrationStore) {
@@ -46,6 +47,7 @@ class AudioRepository(private val calibrationStore: CalibrationStore) {
 
     fun applyInitialConfig() {
         val c = _config.value
+        NativeDspBridge.setAudioInputPreset(if (c.rawMicPreset) 1 else 0)
         NativeDspBridge.configureAudioFft(c.fftSize, c.windowKind.nativeId)
         NativeDspBridge.setWeightingMode(c.weightingMode.nativeId)
         NativeDspBridge.setAudioSmoothing(c.smoothingMode.nativeId)
@@ -56,6 +58,18 @@ class AudioRepository(private val calibrationStore: CalibrationStore) {
 
     fun setMicPermission(granted: Boolean) {
         _config.value = _config.value.copy(hasMicPermission = granted)
+    }
+
+    fun setRawMicPreset(raw: Boolean) {
+        if (_config.value.rawMicPreset == raw) return
+        val wasRunning = _config.value.isMicRunning
+        _config.value = _config.value.copy(rawMicPreset = raw)
+        NativeDspBridge.setAudioInputPreset(if (raw) 1 else 0)
+        if (wasRunning && _config.value.hasMicPermission) {
+            NativeDspBridge.stopAudioInput()
+            val ok = NativeDspBridge.startAudioInput()
+            _config.value = _config.value.copy(isMicRunning = ok)
+        }
     }
 
     fun startInputIfPermitted(): Boolean {

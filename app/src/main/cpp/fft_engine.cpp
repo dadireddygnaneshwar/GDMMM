@@ -407,13 +407,22 @@ bool FftEngine::findPeakParabolic(
         return false;
     }
 
+    bool foundLocalMax = false;
     std::size_t peakIdx = minBin;
-    float bestVal = magDb[minBin];
-    for (std::size_t k = minBin + 1; k <= maxBin; ++k) {
-        if (magDb[k] > bestVal) {
-            bestVal = magDb[k];
+    float bestVal = -1e9f;
+    for (std::size_t k = minBin; k <= maxBin; ++k) {
+        const float v = magDb[k];
+        if (v >= magDb[k - 1] && v >= magDb[k + 1] && v > bestVal) {
+            bestVal = v;
             peakIdx = k;
+            foundLocalMax = true;
         }
+    }
+
+    if (!foundLocalMax) {
+        outFreqHz = 0.0f;
+        outPeakDb = -120.0f;
+        return false;
     }
 
     float delta = 0.0f;

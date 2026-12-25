@@ -74,7 +74,10 @@ bool AudioEngine::startInput() noexcept {
     AAudioStreamBuilder_setChannelCount(builder, 1);
     AAudioStreamBuilder_setFormat(builder, AAUDIO_FORMAT_PCM_FLOAT);
     AAudioStreamBuilder_setPerformanceMode(builder, AAUDIO_PERFORMANCE_MODE_LOW_LATENCY);
-    AAudioStreamBuilder_setInputPreset(builder, AAUDIO_INPUT_PRESET_UNPROCESSED);
+    const bool useRaw = (input_preset_.load(std::memory_order_relaxed) == 1);
+    const aaudio_input_preset_t preferredPreset =
+        useRaw ? AAUDIO_INPUT_PRESET_UNPROCESSED : AAUDIO_INPUT_PRESET_VOICE_RECOGNITION;
+    AAudioStreamBuilder_setInputPreset(builder, preferredPreset);
     AAudioStreamBuilder_setDataCallback(builder, onInputData, this);
     AAudioStreamBuilder_setErrorCallback(builder, onInputError, this);
 
@@ -188,6 +191,10 @@ void AudioEngine::stopOutput() noexcept {
 void AudioEngine::stopAll() noexcept {
     stopOutput();
     stopInput();
+}
+
+void AudioEngine::setInputPreset(int32_t preset) noexcept {
+    input_preset_.store((preset == 1) ? 1 : 0, std::memory_order_relaxed);
 }
 
 void AudioEngine::configureFft(std::size_t fftSize, WindowType window) noexcept {
@@ -473,6 +480,14 @@ void AudioEngine::computeAudioFrame() noexcept {
     }
 
     drainInputRingContinuous();
+
+    if (input_stream_ != nullptr && input_running_.load(std::memory_order_relaxed)) {
+        const aaudio_stream_state_t st = AAudioStream_getState(input_stream_);
+        if (st == AAUDIO_STREAM_STATE_DISCONNECTED || st == AAUDIO_STREAM_STATE_CLOSED ||
+            st == AAUDIO_STREAM_STATE_STOPPED) {
+            input_running_.store(false, std::memory_order_release);
+        }
+    }
 
     const bool running = input_running_.load(std::memory_order_relaxed);
     const std::size_t n = fft_.fftSize();

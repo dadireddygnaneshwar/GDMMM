@@ -468,6 +468,7 @@ fun OscilloscopeCanvas(
     traceColor: Color,
     frameTick: Long,
     modifier: Modifier = Modifier,
+    startIndex: Int = 0,
     thresholdValue: Float? = null,
     triggerMarkerNormX: Float? = null,
     baselineValue: Float? = null,
@@ -555,11 +556,12 @@ fun OscilloscopeCanvas(
             )
         }
 
-        val count = sampleCount.coerceIn(2, samples.size)
+        val start = startIndex.coerceIn(0, (samples.size - 2).coerceAtLeast(0))
+        val count = (sampleCount - start).coerceIn(2, samples.size - start)
         tracePath.reset()
         for (i in 0 until count) {
             val px = (i.toFloat() / (count - 1)) * w
-            val normY = ((samples[i] - minValue) / range).coerceIn(0f, 1f)
+            val normY = ((samples[start + i] - minValue) / range).coerceIn(0f, 1f)
             val py = h - normY * h
             if (i == 0) tracePath.moveTo(px, py) else tracePath.lineTo(px, py)
         }
@@ -573,13 +575,51 @@ fun OscilloscopeCanvas(
                 end = Offset(cx, h),
                 strokeWidth = 1.6f
             )
-            val idx = (crosshairNormX * (count - 1)).toInt().coerceIn(0, count - 1)
+            val idx = start + (crosshairNormX * (count - 1)).toInt().coerceIn(0, count - 1)
             val normY = ((samples[idx] - minValue) / range).coerceIn(0f, 1f)
             drawCircle(
                 color = VsColors.Amber,
                 radius = 5.5f,
                 center = Offset(cx, h - normY * h)
             )
+        }
+    }
+}
+
+@Composable
+fun YAxisColumn(
+    topLabel: String,
+    midLabel: String,
+    bottomLabel: String,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier
+            .width(34.dp)
+            .padding(end = 3.dp),
+        verticalArrangement = Arrangement.SpaceBetween,
+        horizontalAlignment = Alignment.End
+    ) {
+        Text(topLabel, style = VsText.Chip.copy(color = VsColors.TextMuted, fontSize = 8.5.sp), maxLines = 1)
+        Text(midLabel, style = VsText.Chip.copy(color = VsColors.TextMuted, fontSize = 8.5.sp), maxLines = 1)
+        Text(bottomLabel, style = VsText.Chip.copy(color = VsColors.TextMuted, fontSize = 8.5.sp), maxLines = 1)
+    }
+}
+
+@Composable
+fun XAxisLabelsRow(
+    labels: List<String>,
+    startInsetDp: Int = 34,
+    modifier: Modifier = Modifier
+) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(start = startInsetDp.dp, top = 2.dp),
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        labels.forEach { lbl ->
+            Text(lbl, style = VsText.Chip.copy(color = VsColors.TextMuted, fontSize = 8.5.sp), maxLines = 1)
         }
     }
 }

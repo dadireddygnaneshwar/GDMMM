@@ -21,10 +21,10 @@ object NativeDspBridge {
 
     const val MAG_TRACE_SIZE = 256
     const val MAG_FFT_BINS = 129
-    const val MAG_TELEMETRY_SIZE = 16
+    const val MAG_TELEMETRY_SIZE = 20
 
     const val IMPACT_OUT_SIZE = 1024
-    const val IMPACT_TELEMETRY_SIZE = 16
+    const val IMPACT_TELEMETRY_SIZE = 18
 
     init {
         System.loadLibrary("vibrascope_dsp")
@@ -74,6 +74,7 @@ object NativeDspBridge {
     external fun startAudioOutput(): Boolean
     external fun stopAudioOutput()
     external fun stopAllAudio()
+    external fun setAudioInputPreset(preset: Int)
     external fun configureAudioFft(fftSize: Int, windowType: Int)
     external fun setWeightingMode(mode: Int)
     external fun setAudioSmoothing(mode: Int)
@@ -100,6 +101,7 @@ object NativeDspBridge {
     external fun setGravityRemoval(enabled: Boolean)
     external fun configureVibroFft(fftSize: Int, windowType: Int)
     external fun setVibroSmoothing(mode: Int)
+    external fun setVibroMinFreqHz(minHz: Float)
     external fun setAccelMaxRangeMps2(maxRangeMps2: Float)
     external fun setMagTare()
     external fun clearMagTare()

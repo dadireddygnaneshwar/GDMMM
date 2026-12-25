@@ -70,6 +70,7 @@ fun VibraScopeRoot(
 
     // Preallocated zero-allocation backing arrays (reused across all frames).
     val vibroMagDb = remember { FloatArray(NativeDspBridge.VIBRO_MAX_BINS) { -100f } }
+    val vibroWave = remember { FloatArray(NativeDspBridge.VIBRO_WAVE_SAMPLES) }
     val vibroTelemetry = remember { FloatArray(NativeDspBridge.VIBRO_TELEMETRY_SIZE) }
     val audioMagDb = remember { FloatArray(NativeDspBridge.AUDIO_MAX_BINS) { -100f } }
     val audioPeakHold = remember { FloatArray(NativeDspBridge.AUDIO_MAX_BINS) { -100f } }
@@ -160,6 +161,7 @@ fun VibraScopeRoot(
                         copyFromDirect(sensorRepo.vibroTelemetryBuffer, vibroTelemetry)
                         val bins = vibroTelemetry[14].toInt().coerceIn(2, vibroMagDb.size)
                         copyFromDirect(sensorRepo.vibroMagDbBuffer, vibroMagDb, bins)
+                        copyFromDirect(sensorRepo.vibroWaveBuffer, vibroWave)
                         if (sensorConfig.vibroWaterfall && (counter % 2L == 0L)) {
                             vibroWaterfall.pushRowLinear(vibroMagDb, bins, -80f, 15f)
                         }
@@ -215,13 +217,15 @@ fun VibraScopeRoot(
         }
         InstrumentTab.ACOUSTIC -> when {
             !audioConfig.hasMicPermission -> "MIC PERM NEEDED"
-            audioTelemetry[10] > 0.5f && audioTelemetry[0] > 1000f -> String.format(Locale.US, "AAUDIO %.0f Hz · LIVE", audioTelemetry[0])
+            audioTelemetry[10] > 0.5f && audioTelemetry[0] > 1000f -> String.format(
+                Locale.US, "AAUDIO %.0f Hz · %s", audioTelemetry[0], if (audioConfig.rawMicPreset) "RAW" else "MIC"
+            )
             audioConfig.isMicRunning -> "AAUDIO WARMING UP"
             else -> "AAUDIO STOPPED"
         }
         InstrumentTab.FLUX -> when {
             !sensorConfig.hasMag -> "NO MAGNETOMETER"
-            magTelemetry[0] > 0.5f -> String.format(Locale.US, "MAG %.1f Hz · OFFLINE", magTelemetry[0])
+            magTelemetry[0] > 0.5f -> String.format(Locale.US, "MAG %.1f Hz · #%d", magTelemetry[0], magTelemetry[18].toLong())
             else -> "MAG WAITING"
         }
         InstrumentTab.IMPACT -> when {
@@ -251,6 +255,7 @@ fun VibraScopeRoot(
                 InstrumentTab.VIBRO -> VibroRpmScreen(
                     config = sensorConfig,
                     magDb = vibroMagDb,
+                    waveSamples = vibroWave,
                     telemetry = vibroTelemetry,
                     waterfallState = vibroWaterfall,
                     frameTick = frameTick,
@@ -259,6 +264,7 @@ fun VibraScopeRoot(
                     onSelectFftSize = { sensorRepo.setVibroFftSize(it) },
                     onSelectWindow = { sensorRepo.setVibroWindow(it) },
                     onSelectSmoothing = { sensorRepo.setVibroSmoothing(it) },
+                    onSelectMinFreqHz = { sensorRepo.setVibroMinFreqHz(it) },
                     onToggleWaterfall = { sensorRepo.setVibroWaterfall(it) }
                 )
                 InstrumentTab.ACOUSTIC -> AcousticRtaScreen(
@@ -281,6 +287,7 @@ fun VibraScopeRoot(
                     onToggleOctaveBars = { audioRepo.setShowOctaveBars(it) },
                     onToggleWaterfall = { audioRepo.setShowWaterfall(it) },
                     onToggleScope = { audioRepo.setShowScope(it) },
+                    onToggleRawMic = { audioRepo.setRawMicPreset(it) },
                     onSetSplOffset = { audioRepo.setSplOffsetDb(it) },
                     onSetGenMode = { audioRepo.setGeneratorMode(it) },
                     onSetGenFreq = { audioRepo.setGeneratorFreq(it) },

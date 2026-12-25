@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -33,6 +34,8 @@ import com.vibrascope.data.TriggerStatus
 import com.vibrascope.ui.components.CompactChip
 import com.vibrascope.ui.components.MetricCell
 import com.vibrascope.ui.components.OscilloscopeCanvas
+import com.vibrascope.ui.components.XAxisLabelsRow
+import com.vibrascope.ui.components.YAxisColumn
 import com.vibrascope.ui.theme.VsColors
 import com.vibrascope.ui.theme.VsText
 import java.util.Locale
@@ -68,6 +71,8 @@ fun ImpactTriggerScreen(
     val deltaVMps = telemetry[13]
     val captureHz = telemetry[14]
     val saturated = telemetry[15] > 0.5f
+    val showLivePreview = telemetry[16] > 0.5f
+    val accelEvents = telemetry[17].toLong()
 
     val statusColor = when {
         !config.hasAccel -> VsColors.Red
@@ -77,11 +82,12 @@ fun ImpactTriggerScreen(
         else -> VsColors.TextMuted
     }
 
-    val plotMaxG = maxOf(thresholdG * 1.4f, if (hasCapture) peakG * 1.15f else 0f, 4f).coerceAtMost(config.accelMaxRangeG.coerceAtLeast(4f))
+    val plotMaxG = maxOf(thresholdG * 1.4f, if (hasCapture) peakG * 1.15f else 0f, 4f)
+        .coerceAtMost(config.accelMaxRangeG.coerceAtLeast(4f))
     val preMs = windowMs * trigNormX
 
     val crosshairLabel = crosshairX?.let { norm ->
-        if (!hasCapture) "NO IMPACT CAPTURED YET"
+        if (!hasCapture) "LIVE PREVIEW — HIT OR TAP TO CAPTURE SHOCK"
         else {
             val idx = (norm * (waveG.size - 1)).toInt().coerceIn(0, waveG.size - 1)
             val tMs = norm * windowMs - preMs
@@ -106,8 +112,8 @@ fun ImpactTriggerScreen(
         ) {
             Column {
                 Text(
-                    if (hasCapture) String.format(Locale.US, "PRE/POST TRIGGER (CAP %.0f Hz)", captureHz)
-                    else String.format(Locale.US, "PRE/POST TRIGGER (MAX %.1f G)", config.accelMaxRangeG),
+                    if (hasCapture) String.format(Locale.US, "CAPTURED SHOCK (CAP %.0f Hz)", captureHz)
+                    else String.format(Locale.US, "PRE/POST TRIGGER (MAX %.1f G · #%d)", config.accelMaxRangeG, accelEvents),
                     style = VsText.Label
                 )
                 Row(verticalAlignment = Alignment.Bottom) {
@@ -201,29 +207,56 @@ fun ImpactTriggerScreen(
 
         Text(
             text = crosshairLabel ?: if (hasCapture) {
-                String.format(Locale.US, "SHOCK CURVE (-%.0f to +%.0f ms) · Drag for (t, G)", preMs, windowMs - preMs)
+                String.format(Locale.US, "CAPTURED SHOCK (-%.0f to +%.0f ms) · Drag for (t, G)", preMs, windowMs - preMs)
+            } else if (showLivePreview && hasSensor) {
+                String.format(Locale.US, "LIVE PREVIEW (~2s) · ARMED >= %.1fG (range %.1fG)", config.impactThresholdG, config.accelMaxRangeG)
             } else {
                 String.format(Locale.US, "WAITING FOR IMPACT >= %.1fG (real hardware range %.1fG)", config.impactThresholdG, config.accelMaxRangeG)
             },
-            style = VsText.Chip.copy(color = if (crosshairLabel != null) VsColors.Amber else VsColors.TextMuted, fontSize = 10.sp)
+            style = VsText.Chip.copy(
+                color = when {
+                    crosshairLabel != null -> VsColors.Amber
+                    hasCapture -> VsColors.Cyan
+                    showLivePreview && hasSensor -> VsColors.Green
+                    else -> VsColors.TextMuted
+                },
+                fontSize = 10.sp
+            )
         )
         Spacer(modifier = Modifier.height(3.dp))
 
-        OscilloscopeCanvas(
-            samples = waveG,
-            sampleCount = waveG.size,
-            minValue = 0f,
-            maxValue = plotMaxG,
-            traceColor = VsColors.Cyan,
-            frameTick = frameTick,
-            thresholdValue = thresholdG,
-            triggerMarkerNormX = if (hasCapture) trigNormX else null,
-            baselineValue = 1.0f,
-            crosshairNormX = if (hasCapture) crosshairX else null,
-            onCrosshairChange = { crosshairX = it },
-            modifier = Modifier
-                .fillMaxWidth()
-                .weight(1.25f)
+        Row(modifier = Modifier.fillMaxWidth().weight(1.25f)) {
+            YAxisColumn(
+                topLabel = String.format(Locale.US, "%.1fG", plotMaxG),
+                midLabel = String.format(Locale.US, "%.1fG", plotMaxG * 0.5f),
+                bottomLabel = "0.0G",
+                modifier = Modifier.fillMaxHeight()
+            )
+            OscilloscopeCanvas(
+                samples = waveG,
+                sampleCount = waveG.size,
+                minValue = 0f,
+                maxValue = plotMaxG,
+                traceColor = if (hasCapture) VsColors.Cyan else VsColors.Green,
+                frameTick = frameTick,
+                thresholdValue = thresholdG,
+                triggerMarkerNormX = if (hasCapture) trigNormX else null,
+                baselineValue = 1.0f,
+                crosshairNormX = if (hasCapture) crosshairX else null,
+                onCrosshairChange = { crosshairX = it },
+                modifier = Modifier.weight(1f).fillMaxHeight()
+            )
+        }
+        XAxisLabelsRow(
+            labels = if (hasCapture) {
+                listOf(
+                    String.format(Locale.US, "-%.0fms", preMs),
+                    "TRIG 0",
+                    String.format(Locale.US, "+%.0fms", windowMs - preMs)
+                )
+            } else {
+                listOf("-2.0s", "-1.0s", "NOW")
+            }
         )
 
         Spacer(modifier = Modifier.height(5.dp))

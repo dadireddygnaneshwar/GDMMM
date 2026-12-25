@@ -120,6 +120,11 @@ Java_com_vibrascope_nativebridge_NativeDspBridge_stopAllAudio(JNIEnv*, jobject) 
 }
 
 JNIEXPORT void JNICALL
+Java_com_vibrascope_nativebridge_NativeDspBridge_setAudioInputPreset(JNIEnv*, jobject, jint preset) {
+    g_audio_engine.setInputPreset(preset);
+}
+
+JNIEXPORT void JNICALL
 Java_com_vibrascope_nativebridge_NativeDspBridge_configureAudioFft(
     JNIEnv*, jobject, jint fftSize, jint windowType
 ) {
@@ -226,6 +231,11 @@ Java_com_vibrascope_nativebridge_NativeDspBridge_configureVibroFft(
 JNIEXPORT void JNICALL
 Java_com_vibrascope_nativebridge_NativeDspBridge_setVibroSmoothing(JNIEnv*, jobject, jint mode) {
     g_sensor_dsp.setVibroSmoothing(mode);
+}
+
+JNIEXPORT void JNICALL
+Java_com_vibrascope_nativebridge_NativeDspBridge_setVibroMinFreqHz(JNIEnv*, jobject, jfloat minHz) {
+    g_sensor_dsp.setVibroMinFreqHz(minHz);
 }
 
 JNIEXPORT void JNICALL

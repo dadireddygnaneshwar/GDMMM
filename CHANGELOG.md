@@ -4,6 +4,30 @@ All notable changes to **VibraScope** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.0] - 2026-12-25
+
+Real-device physics accuracy & honest telemetry overhaul (especially **Flux & AC Scanner**) by **Dadireddy Gnaneshwar Reddy (GD)**.
+
+### Fixed & Improved
+- **Rotation-Invariant Flux Scanner (`sensor_dsp`, `FluxScannerScreen`, `SensorRepository`):**
+  - Replaced 3D vector subtraction anomaly readout with **rotation-invariant signed scalar delta `Δ|B| = |B| − |B_tare|`** so tilting or rotating the phone in Earth's constant ~42–50 µT field stays near `0.0 µT` instead of triggering fake 40–90 µT red alerts.
+  - Replaced vector fluctuation RMS with **rotation-invariant scalar fluctuation RMS (`|B|`)** so tilting no longer fakes `STRONG AC` alerts.
+  - Fixed untared Earth ambient field coloring (normal cyan instead of amber alert at `25 µT`); anomalies trigger amber/red only on **`|Δ|B|| >= 10 / 50 µT` when tared**.
+  - Kept true **3-axis vector PSD** for stationary AC frequency detection (immune to rectification doubling) and exposed stationary `3DΔ` alongside `BASE`, `PK|Δ|`, and live hardware event counter (`#events`).
+  - Auto-ranged rolling flux trace using **only valid live samples** (ignoring startup zeros), centered symmetrically (`±span`) when tared, and fixed Geiger haptics to pulse only when **tared** using `|scalarDelta|` (both magnetic poles).
+  - Updated MEMS magnetometer bandwidth note to honestly explain that `< 102 Hz` phone sensors reliably detect magnets, steel, speakers, motors, and DC fields (while 50 Hz AC mains is attenuated/aliased).
+- **Real Numeric Axis Labels on All Instruments (`InstrumentWidgets`, all 4 screens):**
+  - Added reusable zero-allocation `YAxisColumn` / `XAxisLabelsRow` ticks outside `Canvas` `onDraw`, including exact log-spaced gridline labels (`20 Hz`, `112`, `632`, `3.6k`, `20k Hz`) on Acoustic RTA.
+- **Acoustic RTA Mic Preset & Auto-Gain Scope (`audio_engine`, `AudioRepository`, `AcousticRtaScreen`):**
+  - Defaulted `AAudio` input preset to **`VOICE_RECOGNITION`** (normal gain, `GENERIC` fallback) with a live **`MIC` / `RAW`** (`UNPROCESSED`) toggle chip because `UNPROCESSED` is heavily attenuated/muted on many phones.
+  - Added `AAudioStream_getState` health check in `computeAudioFrame()` to catch silent OS stream disconnects.
+  - Added discrete auto-ranging (`±0.05` to `±1.00`) to the PCM time-domain waveform oscilloscope so quiet speech and tones are clearly visible.
+- **Impact Trigger Live Rolling Preview (`sensor_dsp`, `ImpactTriggerScreen`):**
+  - Streams a real **live rolling ~2 s G-force preview** while `ARMED` (before any shock hits), showing exact `-2.0s / -1.0s / NOW` and `0..maxG` axes, live hardware `#events`, and switching cleanly to `CAPTURED SHOCK (-preMs / TRIG 0 / +postMs)` once frozen.
+- **Vibro RPM Hand-Wobble Rejection & Live Waveform (`fft_engine`, `sensor_dsp`, `VibroRpmScreen`):**
+  - Fixed `findPeakParabolic()` to require a **true local maximum** inside `[minBin, maxBin]` so sub-cutoff skirts (like hand wobble) never report false edge-bin RPM peaks.
+  - Added **`MIN 5Hz` / `MIN 2Hz`** search floor toggle (default `5 Hz` = 300 RPM) and a live auto-ranged **`WAVE`** accelerometer oscilloscope toggle.
+
 ## [1.1.1] - 2026-12-25
 
 Forensic accuracy & zero-fake-readings audit across native C++20 DSP and Compose UI by **Dadireddy Gnaneshwar Reddy (GD)**.
